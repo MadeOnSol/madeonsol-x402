@@ -17,6 +17,8 @@ export const STREAM_CHANNELS = [
     "token:risk",
     "wallet:scores",
     "token:bundles",
+    "token:trades",
+    "token:holders_top",
 ];
 async function resolveWebSocket(override) {
     if (override)
@@ -47,6 +49,14 @@ const OPEN = 1;
 const HELD_LIVE_CAP = 10_000;
 const DEFAULT_SUB_ID = "default";
 const SUB_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** `\u0000<mint>` for a token:trade frame (dedupe key part), else "". */
+const tradeMintSuffix = (f) => {
+    if (f.event !== "token:trade")
+        return "";
+    const d = f.data;
+    const m = d && typeof d === "object" ? (d.mint ?? d.token_mint) : undefined;
+    return typeof m === "string" && m ? `\u0000${m}` : "";
+};
 const subIdOf = (f) => (typeof f.sub_id === "string" && f.sub_id ? f.sub_id : DEFAULT_SUB_ID);
 function isThenable(v) {
     return !!v && (typeof v === "object" || typeof v === "function") && typeof v.then === "function";
@@ -1052,8 +1062,11 @@ export class MadeOnSolStream {
         const id = typeof msg.id === "string" || typeof msg.id === "number" ? String(msg.id) : null;
         if (id !== null && this.opts.dedupeSize > 0) {
             // Dedupe is per (sub_id, channel, id): the same event delivered under two
-            // named subscriptions is two legitimate deliveries.
-            const key = `${subIdOf(msg)}\u0000${String(msg.channel)}\u0000${id}`;
+            // named subscriptions is two legitimate deliveries. token:trade frames add
+            // the mint: both legs of a token-for-token swap share one event_id, and a
+            // server older than the 2026-11-21 id change sends that bare event_id as
+            // the frame id (the new server already puts the mint in the id).
+            const key = `${subIdOf(msg)}\u0000${String(msg.channel)}\u0000${id}${tradeMintSuffix(msg)}`;
             if (this.seen.has(key)) {
                 this.seen.delete(key);
                 this.seen.set(key, true);

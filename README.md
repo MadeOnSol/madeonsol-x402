@@ -12,6 +12,8 @@
 > [content/package release checklist](../../docs/runbooks/agent-gateway-content-release.md).
 
 
+> **New in 4.9.0: two-leg token:trades dedupe, holder index and research reads (additive, one id change).** The stream client and `watchTokenTrades()` now deduplicate a `token:trade` frame on its id plus the mint, so both legs of a token-for-token swap (which share one `event.event_id`) are delivered. This works with the current server (bare `event_id` frame ids) and with the announced server change that appends `:<mint>` to the frame id. `tokenTradeId(row, mint?)` now returns `<event.event_id>:<mint>` (else `<tx_signature>:<wallet>:<action>:<mint>`); REST rows carry no mint, so pass the path mint. If you persisted ids from `tokenTradeId()` or from `watchTokenTrades()` callbacks, each stored trade can be delivered once more under its new id after upgrading; nothing is dropped. New: `MadeOnSolX402.tokenHolders()` and `tokenBundleShare()` (x402 research reads), the `token:holders_top` channel (Solana holder index top holders, PRO+), `StreamEvent.approximate`, holder index support (`TokenHoldersParams.source` `"index" | "census"`, `TokenHoldersResponse.index` with supply fields; `holder_count_source` adds `"index"`, `supply_consistent` can be `null`), and the top-traders `data_contract` types (`TokenTopTradersDataContract`, `TopTradersEvidence`). In keyless mode a paid GET whose answer is still pending when the recovery bound is reached is resumed with the same proof on the next identical call instead of being paid again (at most 64 unresolved payments per client). 4.8.0 added `watchTokenTrades()`, a gap-free `token:trades` feed (live tail plus REST backfill after every reconnect).
+
 > **New in 4.7.0: managed Solana DEX stream client (additive).** `MadeOnSolREST.dexStream()` connects to the DEX firehose (`dex_ws_url`, ULTRA / BUSINESS / ENTERPRISE) with your stream token and subscribes with your filters (for example `token_mints` plus `min_sol: 0` for a complete per-token tape). After a disconnect it reconnects with backoff, asks the server ring for up to 500 trades in ascending order, drops the trades it already delivered (key: `tx_signature` + `wallet` + `action` + `mint`, exported as `dexFrameKey()`), and emits a `gap` status when the ring cannot reach back to the last delivered trade. The ring is in memory on the server: it is recovery for short outages, not durable history; use `/tokens/{mint}/trades` for older trades. `block_time` on this socket is ingest time in whole seconds. Existing methods are unchanged.
 
 > **New in 4.6.0: signal inbox, 24-hour token flow and candle metadata (additive).** `signalInbox()` / `signalInboxAck()` read your coordination and copy-trade signals (Solana + RHC) in one order, including the ones fired while you were offline; fetching does not acknowledge, and you dedupe on `delivery_id` (the same key as on the WS frame and the webhook). The server enables the inbox separately and announces it in the changelog; until then both calls get 503 `feature_disabled`. New types: `SignalInbox*`, `SignalPushErrorCode`, `TokenFlow24h` (token detail `flow_24h`), and candle responses gain `as_of`, `open_bucket_start` and `gap_fill: "none"`. The WS section documents the connection rule (ping every 15 s, closed after 30 s without an answer), with a raw client in `examples/raw-websocket-liveness.mjs`. Existing methods are unchanged.
@@ -610,6 +612,25 @@ for (const s of sessions) console.log(s.id, s.service, s.channels, s.messages_se
 // Free a stuck slot after a deploy overlap
 if (sessions.length) await rest.streamSessionKill(sessions[0].id);  // { evicted: true, id }
 ```
+
+### Committed trades without gaps: `watchTokenTrades` (proposal, **not yet published**)
+
+`token:trades` is live only: rows committed while your socket is down are not replayed by the stream. `watchTokenTrades` keeps one named subscription on your existing stream and, after every reconnect, reads `GET /tokens/{mint}/trades` from the newest trade it delivered (minus 10 s), once right after the server acks the subscription and once more 3 s later. Every trade is delivered exactly once (deduped on the row's stable id), live or backfilled; order across the gap is not guaranteed.
+
+```ts
+import { createRESTClient, watchTokenTrades } from "madeonsol-x402";
+
+const rest = createRESTClient(process.env.MADEONSOL_API_KEY!);
+const stream = rest.stream();
+const feed = watchTokenTrades({
+  stream, rest, mints: ["<mint>"],
+  onTrade: (trade, { source, id }) => console.log(source, id, trade.action, trade.sol_amount),
+  onBackfill: (r) => console.log("backfill", r.mint, r.added, r.complete ? "complete" : r.error),
+});
+// later: feed.stop();
+```
+
+Cost: two REST calls per mint per reconnect (more only when a gap holds over 500 rows); nothing while connected. A backfill that cannot finish (REST error, more than `maxPages` pages) reports `complete: false` and is retried from the same point on the next reconnect.
 
 ## DEX Firehose (Ultra)
 

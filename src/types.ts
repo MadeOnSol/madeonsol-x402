@@ -1509,6 +1509,8 @@ export interface SniperFootprint {
 }
 
 export interface TokenRiskInputs {
+  /** Verified shares of the primary pool's LP ledger at observed_at. */
+  lp_shares?: { pool: string; observed_at: string; locked_pct: number; burned_pct: number; unproven_pct: number; secured_pct: number } | null;
   mint_authority_revoked:   boolean | null;
   freeze_authority_revoked: boolean | null;
   liquidity_usd:            number | null;
@@ -2535,7 +2537,30 @@ export interface TokenSnapshotTopBuyer {
 }
 
 /** Live token snapshot returned in the `token` field of GET /token/{mint}. */
+/** Project-published information resolved by token identity across trading venues. */
+export interface TokenProjectMetadata {
+  name: string | null;
+  symbol: string | null;
+  description: string | null;
+  image_url: string | null;
+  website: string | null;
+  twitter: string | null;
+  telegram: string | null;
+  discord: string | null;
+  github: string | null;
+  created_on: string | null;
+  source: string | null;
+  observed_at: string | null;
+  sources: Record<string, { source: string; path: string; observed_at: string }>;
+  metadata: Record<string, unknown> | null;
+  onchain_metadata: Record<string, unknown> | null;
+  additional_documents: Array<{ source: string; metadata: Record<string, unknown> | null; truncated: boolean }>;
+  metadata_truncated: boolean;
+  website_check: { status: string; source?: string; token?: string; observed_at?: string };
+}
+
 export interface TokenSnapshot {
+  project?: TokenProjectMetadata;
   mint?:                  string;
   symbol?:                string | null;
   name?:                  string | null;
@@ -3303,6 +3328,8 @@ export interface WalletPnlResponse {
   cache_validation?: "head_checked" | "unverified";
   /** v1.24 — a cache row existed but the wallet traded since; this response was recomputed. */
   cache_invalidated?: "new_activity";
+  /** Server 2026-11 (data_contract v1): absent on older servers. */
+  data_contract?: DataContract;
 }
 
 export interface WalletPositionsResponse {
@@ -3573,6 +3600,8 @@ export interface TokenTradesResponse {
   coverage: TradeCoverage;
   /** Postgres / Parquet-archive split for this page. */
   history?: TradeHistoryMeta;
+  /** Server 2026-11 (data_contract v1): absent on older servers. */
+  data_contract?: DataContract;
 }
 
 /* ── Token top traders (v1.21) ── */
@@ -3615,6 +3644,13 @@ export interface TokenTopTrader {
   /** 2026-10 (migration 508) — basis consumed by sells whose proceeds went to another wallet; not in realized_pnl_sol / roi. Absent on older servers. */
   unknown_realized_cost_basis_sol?: number;
   unattributed_sells?: number;
+  /** 2026-11 (migration 548), FIFO only: trades with unknown SOL consideration (settled in another token, e.g. USDC
+   *  or a token-to-token swap routed through SOL, or unpriced). Same rule as /wallet/{address}/pnl. null under average_cost. */
+  unknown_consideration_trades?: number | null;
+  /** 2026-11 (migration 548), FIFO only: tokens sold out of lots with unknown cost (that part realizes nothing). */
+  unknown_cost_tokens_sold?: number | null;
+  /** 2026-11 (migration 548), FIFO only: open tokens with unknown cost; unrealized_pnl_sol is null while > 0. */
+  open_unknown_cost_tokens?: number | null;
   /** "unknown" = every sell unattributed: the outcome is unknown, this wallet is not a loser. */
   realized_status?: RealizedStatus;
   first_trade_at:      string;
@@ -3626,6 +3662,32 @@ export interface TokenTopTrader {
   historical_win_rate: number | null;
   historical_pnl_sol:  number | null;
   historical_tokens:   number | null;
+  /** Server 2026-11 (sol-top-traders.v1): evidence class of this row's cost basis; absent on older servers. */
+  cost_basis_evidence?: TopTradersEvidence;
+  /** Server 2026-11: "inferred" = trade-derived open position (no balance read), "unknown" = none; never "verified" here. Absent on older servers. */
+  holding_evidence?: TopTradersEvidence;
+}
+
+/** Shared evidence vocabulary: verified = proven for this answer; inferred = rule over observed data, not proven complete; unknown = not established (never zero). */
+export type TopTradersEvidence = "verified" | "inferred" | "unknown";
+
+/** Data-contract evidence for /tokens/{mint}/top-traders (sol-top-traders.v1). */
+export interface TokenTopTradersDataContract {
+  version: string;
+  /** When the response was assembled. NOT source freshness. */
+  assembled_at: string;
+  /** When the ranking read token_trades (snapshot as_of, or the live query time). */
+  source_as_of: string | null;
+  source_as_of_evidence: TopTradersEvidence;
+  /** How far token_trades trailed the chain: always null today. */
+  ingest_watermark: string | null;
+  ingest_watermark_evidence: "unknown";
+  ingest_note: string;
+  ranking: { method: "realized_pnl" | "roi"; source: "token_top_traders_snapshots" | "token_trades"; served_from: "snapshot" | "live" | "live_cache"; source_cursor: string | null; source_cursor_evidence: TopTradersEvidence; evidence: TopTradersEvidence };
+  cost_basis: { method: "fifo_block_time_order" | "average_cost"; rule_version: string | null; source: "token_trades"; settlement_columns: "measured" | "not_measured" };
+  window: { days: number; start: string; basis: "snapshot_as_of" | "query_time" };
+  coverage: { source: "token_trades"; persistence_floor_applies: boolean; wallets_ranked: number | null; see: "coverage" };
+  holdings: { evidence: TopTradersEvidence; source: "fifo_open_position"; note: string };
 }
 
 export interface TokenTopTradersResponse {
@@ -3635,6 +3697,15 @@ export interface TokenTopTradersResponse {
   /** "fifo" = same cost basis as /wallet/{address}/pnl; "average_cost" = legacy fallback (overstates profit on unmatched sells). */
   cost_method?: "fifo" | "average_cost";
   cost_method_note?: string;
+  /** 2026-11 (migration 549): present only when served from a shared precomputed snapshot; the ranking is exact as of `as_of`. */
+  snapshot?: {
+    as_of: string;
+    age_seconds: number;
+    status: "fresh" | "stale";
+    window_start: string;
+    wallets_ranked: number;
+    rule_version: string;
+  };
   /** 2026-10 (migration 508) — realized-PnL completeness of the returned page (NOT coverage.completeness). Absent on older servers. */
   completeness?: RealizedPnlCompleteness;
   incomplete_reasons?: RealizedPnlIncompleteReason[];
@@ -3650,6 +3721,8 @@ export interface TokenTopTradersResponse {
   /** v1.23.4 — trade-coverage disclosure; when `in_scope` is false an empty
    *  `traders` list means "outside the write-gate", not "nobody traded". */
   coverage?: TradeCoverage;
+  /** Server 2026-11 (sol-top-traders.v1): absent on older servers. */
+  data_contract?: TokenTopTradersDataContract;
 }
 
 /** Early WebSocket control contract; only channels advertised in `early_stream.channels` are served. */
@@ -4243,6 +4316,36 @@ export interface WalletFlagsMeta {
 export interface TokenHoldersParams {
   /** Opt in to per-holder `wallet_flags` + `wallet_flags_meta` (PRO+, tier-disclosed rows only). */
   include_wallet_flags?: boolean;
+  /**
+   * Not available yet (ignored until the Solana holder index is activated). `index` reads the holder index first;
+   * see {@link TokenHoldersIndex}. `census` = the default path.
+   */
+  source?: "index" | "census";
+}
+
+/** Only with `source=index`: what the Solana holder index answered for this mint. */
+export interface TokenHoldersIndex {
+  status: "live" | "not_covered" | "resync_required" | "unavailable" | "excluded";
+  /** null when live; otherwise not_covered, the relay's resync reason, an unavailable reason or excluded_mint. */
+  reason?: string | null;
+  /** Index store identity (live only); a new epoch means seq restarted. */
+  epoch?: string | number;
+  /** Publication sequence for this mint inside epoch (live only). */
+  seq?: number;
+  /** Slot the index is verified through (live only). */
+  finalized_slot?: number | null;
+  /** Finalized slot of the last change of this mint's publication (live only). */
+  changed_slot?: number | null;
+  /** The index follower's observed finalized chain tip, never below finalized_slot; null when unknown. */
+  head_slot?: number | null;
+  /** head_slot - finalized_slot (how far the verified list trails the chain); null when head_slot is unknown. */
+  lag_slots?: number | null;
+  /** Whether the on-chain mint supply is known at this publication (live only). */
+  supply_status?: "known" | "unknown";
+  /** Slot of the mint-account write (or seed read) the supply comes from; null when unknown. */
+  supply_slot?: number | null;
+  /** Finalized slot the supply is asserted at (= finalized_slot when known); null when unknown. */
+  supply_as_of_slot?: number | null;
 }
 
 /** One ranked holder (owner wallet, token accounts merged). */
@@ -4293,7 +4396,7 @@ export interface TokenHoldersConcentration {
    * `source.census_fallback_reason`) — never estimated from trades.
    */
   holder_count:             number | null;
-  holder_count_source:      "census" | null;
+  holder_count_source:      "census" | "index" | null;
   /** 2026-11-07: measured = exact census; not_measured = top-20 view (holder_count null). */
   holder_count_status?:     "measured" | "not_measured";
   /** 2026-11-07: fallback code (never provider text) or "top20_view". */
@@ -4302,9 +4405,9 @@ export interface TokenHoldersConcentration {
   /** Raw u64 as STRINGS. */
   supply_raw:               string | null;
   /** Where supply_raw came from: the mint account read in this request (normal), the cache, or getTokenSupply. null when withheld. */
-  supply_source?:           "mint_account" | "token_prices_cache" | "rpc_token_supply" | null;
+  supply_source?:           "mint_account" | "token_prices_cache" | "rpc_token_supply" | "index_mint_account" | null;
   /** false = no supply consistent with the disclosed balances; every percentage is then null. */
-  supply_consistent?:       boolean;
+  supply_consistent?:       boolean | null;
   circulating_raw:          string | null;
   decimals:                 number | null;
   /** Shares over the circulating denominator (supply minus excluded). top50/top100 are null on the top-20 fallback. */
@@ -4356,7 +4459,7 @@ export interface TokenHoldersResponse {
   concentration: TokenHoldersConcentration;
   deployer:  { wallet: string; tier: string; bonding_rate: number | null } | null;
   source: {
-    method:                 "getProgramAccounts_census" | "getTokenLargestAccounts";
+    method:                 "getProgramAccounts_census" | "getTokenLargestAccounts" | "holder_index";
     token_program:          string | null;
     rpc_cap:                number;
     commitment:             string;
@@ -4373,6 +4476,10 @@ export interface TokenHoldersResponse {
   };
   /** Only with `include_wallet_flags=true`. */
   wallet_flags_meta?: WalletFlagsMeta;
+  /** Only with `source=index` (once the Solana holder index is activated). */
+  index?: TokenHoldersIndex;
+  /** Server 2026-11 (data_contract v1): absent on older servers. */
+  data_contract?: DataContract;
 }
 
 /* ── Token locks & vesting (Streamflow / Jupiter Lock / Bonfida) — GET /tokens/{mint}/locks, /tokens/locks, /tokens/unlocks ── */
@@ -6430,4 +6537,39 @@ export interface TokenBundleExitEvent extends Omit<TokenBundleClusterEvent, "sol
   unknown_proceeds_sells?: number | null;
   last_sell_at: string | null;
   recent_sells: Array<{ wallet: string; tx_signature: string; tokens: number | null; sol: number | null; at: string }>;
+}
+
+/** Evidence vocabulary of `data_contract`: verified = proven for this answer; inferred = rule over observed data, not proven complete; unknown = not established (never zero). */
+export type DataContractEvidence = "verified" | "inferred" | "unknown";
+
+/** A position recorded by the WRITER of the source table (never a derived time). */
+export interface DataContractIngestWatermark {
+  source: "signal_recovery_checkpoints" | "rhc_holder_fold" | "holder_index";
+  collector: string;
+  stream: string;
+  position: number;
+  position_unit: "slot" | "block";
+  position_time: string | null;
+  recorded_at: string | null;
+  recorded_age_seconds: number | null;
+  semantics: string;
+}
+
+/** Server 2026-11: `data_contract` on trades, holders and wallet PnL (both chains). */
+export interface DataContract {
+  version: "sol-token-trades.v1" | "rhc-trades.v1" | "sol-holders.v1" | "rhc-holders.v1" | "sol-wallet-pnl.v1" | "rhc-wallet-pnl.v1";
+  /** When the response was assembled. NOT source freshness. */
+  assembled_at: string;
+  source_as_of: string | null;
+  source_as_of_evidence: DataContractEvidence;
+  source_as_of_basis: string;
+  source_cursor: { position: number; unit: "slot" | "block" } | null;
+  /** null when unmeasured (RHC trades / PnL today) or not applicable (Solana census). */
+  ingest_watermark: DataContractIngestWatermark | null;
+  ingest_watermark_status: "measured" | "unmeasured" | "not_applicable";
+  ingest_watermark_evidence: DataContractEvidence;
+  ingest_note: string;
+  method: { name: string; version: string | null };
+  coverage: Record<string, unknown>;
+  evidence: Record<string, DataContractEvidence>;
 }

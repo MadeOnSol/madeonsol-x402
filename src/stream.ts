@@ -43,7 +43,11 @@ export type StreamChannel =
   // PRO+, wallet-scoped: REQUIRES filters.wallets — deployer tier + KOL score-state changes
   | "wallet:scores"
   // PRO+, broadcast: every NEW coordinated buy cluster on any token, launch or later (optional filters.mints, min_wallets, min_new_wallets, phases, atomic_only)
-  | "token:bundles";
+  | "token:bundles"
+  // PRO+, mint-scoped: REQUIRES filters.mints (cap 25 / 100 / 250) — committed trades, each the exact GET /tokens/{mint}/trades row
+  | "token:trades"
+  // PRO+, mint-scoped: REQUIRES filters.mints (cap 25 / 100 / 250) — Solana holder index top holders (PRO 10 / ULTRA 50 / BUSINESS 100)
+  | "token:holders_top";
 
 /** Every Solana channel, in the server's order. */
 export const STREAM_CHANNELS: readonly StreamChannel[] = [
@@ -64,6 +68,8 @@ export const STREAM_CHANNELS: readonly StreamChannel[] = [
   "token:risk",
   "wallet:scores",
   "token:bundles",
+  "token:trades",
+  "token:holders_top",
 ];
 
 /** Event names delivered on those channels (subscribe to a channel, receive these). */
@@ -100,7 +106,9 @@ export type StreamEventName =
   | "deployer:tier_changed"   // on wallet:scores (DeployerTierChangedEvent)
   | "kol:score_state_changed" // on wallet:scores (KolScoreStateChangedEvent)
   | "token:bundle_cluster"    // on token:bundles — one new coordinated buy cluster (TokenBundleClusterEvent)
-  | "token:bundle_exit";      // on token:bundles — that cluster's wallets sold 25/50/90/100 % of their cluster buy (TokenBundleExitEvent)
+  | "token:bundle_exit"       // on token:bundles — that cluster's wallets sold 25/50/90/100 % of their cluster buy (TokenBundleExitEvent)
+  | "token:trade"             // on token:trades — one committed trade, data = { mint, ...the REST /tokens/{mint}/trades row }
+  | "token:holders_top";      // on token:holders_top — data.type snapshot | update | heartbeat | resync_required
 
 // ── Shared stream core ──────────────────────────────────────────────────────
 // Everything below this line is IDENTICAL in the four TypeScript SDKs
@@ -236,6 +244,13 @@ export interface StreamEvent<T = unknown> {
   recovered?: string;
   /** true on a token:price state snapshot sent at resume time. */
   snapshot?: boolean;
+  /**
+   * Keys present but computed from stored state rather than the live path (same
+   * method, possibly a few seconds older). On a token:price resume snapshot
+   * with the server's snapshot deltas enabled: mc_change_pct, volume_usd,
+   * mev_volume_pct. Absent on older servers.
+   */
+  approximate?: string[];
 }
 
 /** Outcome of a resume, emitted as `"replay"` after the server's `replay_end`. */
@@ -481,6 +496,13 @@ interface Recovery {
 const HELD_LIVE_CAP = 10_000;
 const DEFAULT_SUB_ID = "default";
 const SUB_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** `\u0000<mint>` for a token:trade frame (dedupe key part), else "". */
+const tradeMintSuffix = (f: Frame): string => {
+  if (f.event !== "token:trade") return "";
+  const d = f.data as { mint?: unknown; token_mint?: unknown } | undefined;
+  const m = d && typeof d === "object" ? (d.mint ?? d.token_mint) : undefined;
+  return typeof m === "string" && m ? `\u0000${m}` : "";
+};
 const subIdOf = (f: Frame): string => (typeof f.sub_id === "string" && f.sub_id ? f.sub_id : DEFAULT_SUB_ID);
 
 function isThenable(v: unknown): v is PromiseLike<unknown> {
@@ -1334,8 +1356,11 @@ export class MadeOnSolStream {
     const id = typeof msg.id === "string" || typeof msg.id === "number" ? String(msg.id) : null;
     if (id !== null && this.opts.dedupeSize > 0) {
       // Dedupe is per (sub_id, channel, id): the same event delivered under two
-      // named subscriptions is two legitimate deliveries.
-      const key = `${subIdOf(msg)}\u0000${String(msg.channel)}\u0000${id}`;
+      // named subscriptions is two legitimate deliveries. token:trade frames add
+      // the mint: both legs of a token-for-token swap share one event_id, and a
+      // server older than the 2026-11-21 id change sends that bare event_id as
+      // the frame id (the new server already puts the mint in the id).
+      const key = `${subIdOf(msg)}\u0000${String(msg.channel)}\u0000${id}${tradeMintSuffix(msg)}`;
       if (this.seen.has(key)) {
         this.seen.delete(key);
         this.seen.set(key, true);

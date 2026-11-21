@@ -14,6 +14,7 @@ export { createTerminalTokenView, TerminalTokenView } from "./terminal-watch.js"
 export { planTerminalWatch, TERMINAL_MODULE_COSTS } from "./terminal-policy.js";
 import { VERSION } from "./version.js";
 export { MadeOnSolStream, STREAM_CHANNELS } from "./stream.js";
+export { watchTokenTrades, tokenTradeId } from "./token-trades-feed.js";
 const DEFAULT_BASE_URL = "https://madeonsol.com";
 function resolveAuthHeaders(mode, key) {
     const h = { "User-Agent": `madeonsol-x402/${VERSION}` };
@@ -320,6 +321,19 @@ export class MadeOnSolX402 {
      */
     async tokenCapTable(mint) {
         return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/cap-table`);
+    }
+    /** Up to 100 current owners, subject to the source coverage. */
+    async tokenHolders(mint, params) {
+        if (this.authMode === "x402" && params?.include_wallet_flags) {
+            throw new Error("Holder wallet flags require API key access");
+        }
+        return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/holders`, {
+            source: params?.source,
+            include_wallet_flags: this.authMode === "madeonsol" ? params?.include_wallet_flags?.toString() : undefined,
+        });
+    }
+    async tokenBundleShare(mint, params) {
+        return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/bundle-share`, params);
     }
     /**
      * Early deploy observations; ULTRA/BUSINESS/ENTERPRISE API key required.

@@ -172,6 +172,9 @@ import type {
   SniperRecentParams,
   SniperRecentResponse,
   SniperByDeployerResponse,
+  DataContract,
+  DataContractEvidence,
+  DataContractIngestWatermark,
 } from "./types.js";
 
 import { MadeOnSolStream } from "./stream.js";
@@ -187,6 +190,7 @@ import type { StreamClientOptions } from "./stream.js";
 import { VERSION } from "./version.js";
 
 export { MadeOnSolStream, STREAM_CHANNELS } from "./stream.js";
+export { watchTokenTrades, tokenTradeId, type TokenTradesFeed, type TokenTradesFeedOptions, type TokenTradesFeedRest, type TokenTradesBackfillReport } from "./token-trades-feed.js";
 export type {
   StreamClientOptions,
   StreamChannel,
@@ -574,6 +578,8 @@ export type {
   TokenTopTradersParams,
   TokenTopTrader,
   TokenTopTradersResponse,
+  TokenTopTradersDataContract,
+  TopTradersEvidence,
   SniperRecentParams,
   SniperDeploy,
   SniperRecentResponse,
@@ -958,6 +964,21 @@ export class MadeOnSolX402 {
    */
   async tokenCapTable(mint: string): Promise<TokenCapTableResponse> {
     return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/cap-table`);
+  }
+
+  /** Up to 100 current owners, subject to the source coverage. */
+  async tokenHolders(mint: string, params?: TokenHoldersParams): Promise<TokenHoldersResponse> {
+    if (this.authMode === "x402" && params?.include_wallet_flags) {
+      throw new Error("Holder wallet flags require API key access");
+    }
+    return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/holders`, {
+      source: params?.source,
+      include_wallet_flags: this.authMode === "madeonsol" ? params?.include_wallet_flags?.toString() : undefined,
+    });
+  }
+
+  async tokenBundleShare(mint: string, params?: { window?: "1h" | "6h" | "24h"; min_wallets?: number }): Promise<unknown> {
+    return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/bundle-share`, params);
   }
 
   /**

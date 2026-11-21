@@ -23,11 +23,11 @@
  */
 import type { StreamToken } from "./types.js";
 /** Channels you can subscribe to (mirrors the server registry, services/shared/stream-channels.mjs). */
-export type StreamChannel = "kol:trades" | "kol:coordination" | "kol:first_touches" | "deployer:alerts" | "wallet_tracker:events" | "copytrade:signals" | "price_alert:events" | "sniper:deploys" | "token:graduations" | "token:prices" | "token:locks" | "token:fee_claims" | "token:surges" | "token:candles" | "token:risk" | "wallet:scores" | "token:bundles";
+export type StreamChannel = "kol:trades" | "kol:coordination" | "kol:first_touches" | "deployer:alerts" | "wallet_tracker:events" | "copytrade:signals" | "price_alert:events" | "sniper:deploys" | "token:graduations" | "token:prices" | "token:locks" | "token:fee_claims" | "token:surges" | "token:candles" | "token:risk" | "wallet:scores" | "token:bundles" | "token:trades" | "token:holders_top";
 /** Every Solana channel, in the server's order. */
 export declare const STREAM_CHANNELS: readonly StreamChannel[];
 /** Event names delivered on those channels (subscribe to a channel, receive these). */
-export type StreamEventName = "kol:trade" | "kol:coordination" | "kol:first_touch" | "deployer:alert" | "deployer:bond" | "wallet_tracker:event" | "copytrade:signal" | "price_alert:dip" | "price_alert:recovery" | "sniper:deploy" | "token:graduation" | "token:price" | "token:lock" | "token:lock_claimed" | "token:lock_cancelled" | "token:lock_closed" | "token:lock_updated" | "token:unlock_upcoming" | "token:unlock_available" | "token:fee_claim" | "token:surge" | "token:revival" | "candle:closed" | "candle:update" | "risk:authority_changed" | "risk:supply_inflated" | "risk:inputs" | "deployer:tier_changed" | "kol:score_state_changed" | "token:bundle_cluster" | "token:bundle_exit";
+export type StreamEventName = "kol:trade" | "kol:coordination" | "kol:first_touch" | "deployer:alert" | "deployer:bond" | "wallet_tracker:event" | "copytrade:signal" | "price_alert:dip" | "price_alert:recovery" | "sniper:deploy" | "token:graduation" | "token:price" | "token:lock" | "token:lock_claimed" | "token:lock_cancelled" | "token:lock_closed" | "token:lock_updated" | "token:unlock_upcoming" | "token:unlock_available" | "token:fee_claim" | "token:surge" | "token:revival" | "candle:closed" | "candle:update" | "risk:authority_changed" | "risk:supply_inflated" | "risk:inputs" | "deployer:tier_changed" | "kol:score_state_changed" | "token:bundle_cluster" | "token:bundle_exit" | "token:trade" | "token:holders_top";
 /** Lifecycle events you can also listen for. */
 export type StreamLifecycleEvent = "open" | "close" | "reconnect" | "subscribed" | "updated" | "unsubscribed" | "heartbeat" | "warning" | "cursor" | "replay" | "gap" | "fatal" | "error";
 /**
@@ -145,6 +145,13 @@ export interface StreamEvent<T = unknown> {
     recovered?: string;
     /** true on a token:price state snapshot sent at resume time. */
     snapshot?: boolean;
+    /**
+     * Keys present but computed from stored state rather than the live path (same
+     * method, possibly a few seconds older). On a token:price resume snapshot
+     * with the server's snapshot deltas enabled: mc_change_pct, volume_usd,
+     * mev_volume_pct. Absent on older servers.
+     */
+    approximate?: string[];
 }
 /** Outcome of a resume, emitted as `"replay"` after the server's `replay_end`. */
 export interface StreamReplayResult {

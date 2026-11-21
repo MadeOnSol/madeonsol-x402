@@ -1,2 +1,2 @@
-export declare const VERSION = "4.7.0";
+export declare const VERSION = "4.9.0";
 //# sourceMappingURL=version.d.ts.map
