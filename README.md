@@ -12,6 +12,8 @@
 > [content/package release checklist](../../docs/runbooks/agent-gateway-content-release.md).
 
 
+> **New in 4.10.0: `watchTokenTrades()` never loses a trade your handler refused.** A trade counts as delivered only after `onTrade` returns without throwing or its Promise resolves. A trade whose handler threw or rejected is offered again by a retry backfill, so `onTrade` side effects must be idempotent (upsert on the trade id). New: the `onError(err, { id, source, mint })` option and `stats().handler_errors`. Also new: the first subscription ack backfills too (from `since`, else from the feed's creation, plus a confirming pass 3 s later), the `since` option and `feed.lastSeen()` for restarts: persist `lastSeen()`, pass it back as `since`, and never read REST yourself before subscribing. Async handlers are awaited, one trade at a time in arrival order. See the `watchTokenTrades` section below.
+>
 > **New in 4.9.0: two-leg token:trades dedupe, holder index and research reads (additive, one id change).** The stream client and `watchTokenTrades()` now deduplicate a `token:trade` frame on its id plus the mint, so both legs of a token-for-token swap (which share one `event.event_id`) are delivered. This works with the current server (bare `event_id` frame ids) and with the announced server change that appends `:<mint>` to the frame id. `tokenTradeId(row, mint?)` now returns `<event.event_id>:<mint>` (else `<tx_signature>:<wallet>:<action>:<mint>`); REST rows carry no mint, so pass the path mint. If you persisted ids from `tokenTradeId()` or from `watchTokenTrades()` callbacks, each stored trade can be delivered once more under its new id after upgrading; nothing is dropped. New: `MadeOnSolX402.tokenHolders()` and `tokenBundleShare()` (x402 research reads), the `token:holders_top` channel (Solana holder index top holders, PRO+), `StreamEvent.approximate`, holder index support (`TokenHoldersParams.source` `"index" | "census"`, `TokenHoldersResponse.index` with supply fields; `holder_count_source` adds `"index"`, `supply_consistent` can be `null`), and the top-traders `data_contract` types (`TokenTopTradersDataContract`, `TopTradersEvidence`). In keyless mode a paid GET whose answer is still pending when the recovery bound is reached is resumed with the same proof on the next identical call instead of being paid again (at most 64 unresolved payments per client). 4.8.0 added `watchTokenTrades()`, a gap-free `token:trades` feed (live tail plus REST backfill after every reconnect).
 
 > **New in 4.7.0: managed Solana DEX stream client (additive).** `MadeOnSolREST.dexStream()` connects to the DEX firehose (`dex_ws_url`, ULTRA / BUSINESS / ENTERPRISE) with your stream token and subscribes with your filters (for example `token_mints` plus `min_sol: 0` for a complete per-token tape). After a disconnect it reconnects with backoff, asks the server ring for up to 500 trades in ascending order, drops the trades it already delivered (key: `tx_signature` + `wallet` + `action` + `mint`, exported as `dexFrameKey()`), and emits a `gap` status when the ring cannot reach back to the last delivered trade. The ring is in memory on the server: it is recovery for short outages, not durable history; use `/tokens/{mint}/trades` for older trades. `block_time` on this socket is ingest time in whole seconds. Existing methods are unchanged.
@@ -613,24 +615,32 @@ for (const s of sessions) console.log(s.id, s.service, s.channels, s.messages_se
 if (sessions.length) await rest.streamSessionKill(sessions[0].id);  // { evicted: true, id }
 ```
 
-### Committed trades without gaps: `watchTokenTrades` (proposal, **not yet published**)
+### Committed trades without gaps: `watchTokenTrades` (since 4.8.0)
 
-`token:trades` is live only: rows committed while your socket is down are not replayed by the stream. `watchTokenTrades` keeps one named subscription on your existing stream and, after every reconnect, reads `GET /tokens/{mint}/trades` from the newest trade it delivered (minus 10 s), once right after the server acks the subscription and once more 3 s later. Every trade is delivered exactly once (deduped on the row's stable id), live or backfilled; order across the gap is not guaranteed.
+`token:trades` is live only: rows committed while your socket is down are not replayed by the stream. `watchTokenTrades` keeps one named subscription on your existing stream and, on the FIRST subscription ack and after every reconnect, reads `GET /tokens/{mint}/trades` (with a 10 s overlap) once right after the server acks the subscription and once more 3 s later. On the first ack it reads from `since` (your persisted `lastSeen()`, or a start time) or, without `since`, from the moment you called `watchTokenTrades()`; after a reconnect from the newest trade it delivered. Every trade your handler accepts is delivered once (deduped on the row's stable id), live or backfilled; a trade your handler refused is offered again (see below); order across the gap is not guaranteed.
 
 ```ts
 import { createRESTClient, watchTokenTrades } from "madeonsol-x402";
 
 const rest = createRESTClient(process.env.MADEONSOL_API_KEY!);
 const stream = rest.stream();
+const saved = await loadLastSeen(); // your store: e.g. { "<mint>": 1763820000 }, or undefined on a first run
 const feed = watchTokenTrades({
   stream, rest, mints: ["<mint>"],
+  since: saved,
   onTrade: (trade, { source, id }) => console.log(source, id, trade.action, trade.sol_amount),
   onBackfill: (r) => console.log("backfill", r.mint, r.added, r.complete ? "complete" : r.error),
 });
-// later: feed.stop();
+setInterval(() => saveLastSeen(feed.lastSeen()), 5_000); // persist; later: feed.stop();
 ```
 
-Cost: two REST calls per mint per reconnect (more only when a gap holds over 500 rows); nothing while connected. A backfill that cannot finish (REST error, more than `maxPages` pages) reports `complete: false` and is retried from the same point on the next reconnect.
+**Restarts (since 4.10.0).** Persist `feed.lastSeen()` (per mint, a trade block_time in seconds). After a restart, create the stream and call `watchTokenTrades({ ..., since: saved })` FIRST. The SDK backfills every mint from `since` minus 10 s on the first subscription ack and once more 3 s later. Never read REST yourself before subscribing: rows committed between your own REST read and the new subscription's ack are in neither (measured 2026-11-22 on production: 9 rows lost this way across one restart). Without `since`, a new feed backfills from the moment it was created minus 10 s, so rows committed between `watchTokenTrades()` and the ack are not lost either. The overlap re-offers a few rows you already stored before the restart: dedupe on the `id` passed to your handler. Before 4.10.0 the first ack did not backfill.
+
+`complete: true` in an `onBackfill` report means only that the REST pages of that read round were exhausted. It does not mean that trades committed after that read were seen: the confirming pass 3 s later and the next ack cover those.
+
+Cost: two REST calls per mint per subscription ack (at start and after every reconnect) (more only when a gap holds over 500 rows); nothing while connected. A backfill that cannot finish (REST error, more than `maxPages` pages) reports `complete: false` and is retried from the same point on the next reconnect.
+
+When `onTrade` throws, or returns a Promise that rejects (for example your database insert failed), the trade is not counted as delivered: it is not remembered for dedupe, the backfill floor stays at or below it, `stats().handler_errors` goes up, `onError(err, { id, source, mint })` is called (without `onError`, `console.error` logs the first failure and every 100th), and a retry backfill offers it again `settleMs` later (backing off to 60 s while the handler keeps failing). A backfill with a refused row reports `complete: false` with `error: "handler_error: ..."` and keeps its floor. So delivery is at least once for a trade your handler refused, and exactly once for a trade it accepted. An async handler is awaited; deliveries are then handed over one at a time, in arrival order. A synchronous handler is called inline. Because a refused trade is offered again, make the side effects of `onTrade` idempotent (for example an upsert keyed on the trade id `tokenTradeId(row, mint)`, which is the `id` passed to your handler). Before 4.10.0, the helper marked the trade delivered before calling `onTrade` and dropped a handler error.
 
 ## DEX Firehose (Ultra)
 

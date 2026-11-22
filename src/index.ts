@@ -175,6 +175,7 @@ import type {
   DataContract,
   DataContractEvidence,
   DataContractIngestWatermark,
+  DataContractRhcWriterState,
 } from "./types.js";
 
 import { MadeOnSolStream } from "./stream.js";

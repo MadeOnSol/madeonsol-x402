@@ -72,7 +72,10 @@ export interface KolFeedResponse extends FreeTierDelayMeta {
   next_since?: string | null;
   /** Echo of the `since` parameter. */
   since?: string | null;
-  stream?: StreamPointer;
+  /** Server 2026-11-22: the live shape (channel, url, token_endpoint, subscribe, note); `docs` was never served. */
+  stream?: TokenFeedStreamPointer;
+  /** Server 2026-11-22 (`sol-kol-feed.v1`): source_as_of = when the page read kol_trades; ingest_watermark = kol-tracker's solana:kol_trades checkpoint. Absent on older servers. */
+  data_contract?: DataContract;
   /** Present only when include= was honoured. */
   included?: Array<"token">;
   /** Present only when include=token hit the 20-distinct-mint cap. */
@@ -2694,6 +2697,8 @@ export interface TokenSnapshotResponse {
   token: TokenSnapshot;
   /** v1.24 — response assembly time; NOT the observation time of any field. */
   as_of?: string;
+  /** Server 2026-11-22 (`sol-token.v1`): source_as_of = token.price_observed_at (null + "unknown" when none is recorded); a stale price keeps its real time (evidence.price "inferred"). Absent on older servers. */
+  data_contract?: DataContract;
   /** Present when include=buyer_quality — the /tokens/{mint}/buyer-quality body. */
   buyer_quality?: Record<string, unknown>;
   /** Present when include=deployer — the /deployer-hunter/{wallet} body. */
@@ -3425,6 +3430,20 @@ export interface WalletTrade {
   market_price_sol: number | null;
   /** {@link WalletTrade.market_price_sol} in USD. */
   market_price_usd: number | null;
+  /** When the market-cap tracker measured {@link WalletTrade.market_price_sol} (ISO). `null` = not recorded for this row
+   *  (stored before this field existed, a trader-side price, or no stated age); the market price is still served.
+   *  Present once the server enables it. */
+  market_price_observed_at?: string | null;
+  /** `"observed"` = {@link WalletTrade.market_price_observed_at} carries the time; `"not_recorded"` = a market price is
+   *  served but this row has no observation time (the price is kept); `"not_applicable"` = no market price served.
+   *  Present together with {@link WalletTrade.market_price_observed_at}. */
+  market_price_observed_at_status?: "observed" | "not_recorded" | "not_applicable";
+  /** `"mc_tracker"` when {@link WalletTrade.market_price_observed_at} is set; `null` when the source cannot be told. */
+  market_price_source?: "mc_tracker" | null;
+  /** `"last_measured_market_price"` on a `quote_unpriced` row that serves a market price without an observation time:
+   *  the token's last measured market price, NOT the price at the moment of this trade (its execution price is
+   *  unknown, `null`). `null` otherwise. Present when event facts are served. */
+  market_price_semantics?: "last_measured_market_price" | null;
   block_time:   number;
   traded_at:    string;
   /** Exact on-chain amounts — see {@link TradeRawAmounts}. Present once exact amounts are enabled server-side. */
@@ -3509,6 +3528,20 @@ export interface TokenTrade {
   market_price_sol: number | null;
   /** {@link TokenTrade.market_price_sol} in USD. */
   market_price_usd: number | null;
+  /** When the market-cap tracker measured {@link TokenTrade.market_price_sol} (ISO). `null` = not recorded for this row
+   *  (stored before this field existed, a trader-side price, or no stated age); the market price is still served.
+   *  Present once the server enables it. */
+  market_price_observed_at?: string | null;
+  /** `"observed"` = {@link TokenTrade.market_price_observed_at} carries the time; `"not_recorded"` = a market price is
+   *  served but this row has no observation time (the price is kept); `"not_applicable"` = no market price served.
+   *  Present together with {@link TokenTrade.market_price_observed_at}. */
+  market_price_observed_at_status?: "observed" | "not_recorded" | "not_applicable";
+  /** `"mc_tracker"` when {@link TokenTrade.market_price_observed_at} is set; `null` when the source cannot be told. */
+  market_price_source?: "mc_tracker" | null;
+  /** `"last_measured_market_price"` on a `quote_unpriced` row that serves a market price without an observation time:
+   *  the token's last measured market price, NOT the price at the moment of this trade (its execution price is
+   *  unknown, `null`). `null` otherwise. Present when event facts are served. */
+  market_price_semantics?: "last_measured_market_price" | null;
   /** Rank among the token's earliest buyers (1 = first), or null. */
   early_buyer_rank: number | null;
   slot:             number | null;
@@ -6241,7 +6274,7 @@ export interface DeployerProfileResponse {
   pump_error:        string | null;
   /** Our own LaunchLab/bonk + bags tokens for this deployer. */
   launchpad_tokens:  Record<string, unknown>[];
-  /** Launchpad-pipeline scope disclosure. */
+  /** Launchpad-pipeline scope disclosure (injected by the API on every 200 of /deployer-hunter/*). */
   coverage?:         { scope: string; note: string };
   /** PRO+ funding evidence (see the funding docs); absent below PRO. */
   funding?:          Record<string, unknown>;
@@ -6249,6 +6282,8 @@ export interface DeployerProfileResponse {
   funding_features?: Record<string, unknown>;
   /** PRO+ capital relationships from high-signal sources (`launched_at` = `deployer.first_deploy_at`); absent below PRO. */
   capital_intelligence?: Record<string, unknown>;
+  /** Server 2026-11-22 (`sol-deployer.v1`): source_as_of = deployers.updated_at (when the stats row was last written); null + "unknown" when not a deployer. Absent on older servers. */
+  data_contract?: DataContract;
 }
 
 /** The `deployers` row inside {@link DeployerProfileResponse}. */
@@ -6553,20 +6588,37 @@ export interface DataContractIngestWatermark {
   recorded_at: string | null;
   recorded_age_seconds: number | null;
   semantics: string;
+  /** Freshness bound of this dataset: status `measured` (evidence verified) only when recorded_age_seconds is at most this (Solana trades 120, RHC trades 30). */
+  fresh_within_seconds?: number;
+  /** RHC trades / PnL only: the writer's state at its last checkpoint write. */
+  writer_state?: DataContractRhcWriterState | null;
 }
 
-/** Server 2026-11: `data_contract` on trades, holders and wallet PnL (both chains). */
+/** rhc-dex-stream's own state at its last `swaps:committed` write (server 2026-11-21). */
+export interface DataContractRhcWriterState {
+  head_block: number | null;
+  /** head_block - position at the last write. */
+  lag_blocks: number | null;
+  /** Which bound set the position: received | work | loss_owed | owed_window | reconnect_owed. */
+  binding: string | null;
+  /** loss_owed ranges still open (recorded, not yet re-read). 0 = none. */
+  open_loss_owed_ranges: number | null;
+  lowest_open_loss_owed_block: number | null;
+}
+
+/** Server 2026-11: `data_contract` on trades, holders and wallet PnL (both chains); since 2026-11-22 also /kol/feed, /token/{mint}, each /token/batch entry and /deployer-hunter/{wallet}. */
 export interface DataContract {
-  version: "sol-token-trades.v1" | "rhc-trades.v1" | "sol-holders.v1" | "rhc-holders.v1" | "sol-wallet-pnl.v1" | "rhc-wallet-pnl.v1";
+  version: "sol-token-trades.v1" | "rhc-trades.v1" | "sol-holders.v1" | "rhc-holders.v1" | "sol-wallet-pnl.v1" | "rhc-wallet-pnl.v1" | "sol-kol-feed.v1" | "sol-token.v1" | "sol-deployer.v1";
   /** When the response was assembled. NOT source freshness. */
   assembled_at: string;
   source_as_of: string | null;
   source_as_of_evidence: DataContractEvidence;
   source_as_of_basis: string;
   source_cursor: { position: number; unit: "slot" | "block" } | null;
-  /** null when unmeasured (RHC trades / PnL today) or not applicable (Solana census). */
+  /** null when unmeasured or not applicable (Solana census). Present with `stale`: still a true lower bound. */
   ingest_watermark: DataContractIngestWatermark | null;
-  ingest_watermark_status: "measured" | "unmeasured" | "not_applicable";
+  /** measured = writer checkpoint recorded within fresh_within_seconds; stale = present but older (never verified). */
+  ingest_watermark_status: "measured" | "stale" | "unmeasured" | "not_applicable";
   ingest_watermark_evidence: DataContractEvidence;
   ingest_note: string;
   method: { name: string; version: string | null };
