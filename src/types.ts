@@ -2554,12 +2554,39 @@ export interface TokenProjectMetadata {
   created_on: string | null;
   source: string | null;
   observed_at: string | null;
-  sources: Record<string, { source: string; path: string; observed_at: string }>;
+  /** Per-field provenance keyed by project field name; only fields with a value have an entry (`{}` when none). */
+  sources: Record<string, TokenProjectFieldSource>;
+  /** Publisher metadata document kept verbatim (deployer-controlled, no fixed schema); null when absent or over 32 KiB. */
   metadata: Record<string, unknown> | null;
+  /** On-chain (Metaplex / Token-2022) metadata document when resolved separately; no fixed schema. */
   onchain_metadata: Record<string, unknown> | null;
+  /** Further metadata documents (Robinhood Chain project URIs); usually empty. */
   additional_documents: Array<{ source: string; metadata: Record<string, unknown> | null; truncated: boolean }>;
+  /** true when the metadata document exceeded 32 KiB and `metadata` is null for that reason. */
   metadata_truncated: boolean;
-  website_check: { status: string; source?: string; token?: string; observed_at?: string };
+  website_check: TokenProjectWebsiteCheck;
+}
+
+/** Where one `project` field came from. */
+export interface TokenProjectFieldSource {
+  /** Metadata document URL the value was read from, or `"dexscreener"`. */
+  source: string;
+  /** JSON path in that document (e.g. `$.image`), `website.anchor`, or the DexScreener field name. */
+  path: string;
+  /** When the document was read; null when the DexScreener profile carries no read time. */
+  observed_at: string | null;
+}
+
+/** Whether the project website mentions this token. `not_checked` until the site was read (and when the DexScreener website differs from the published one). */
+export interface TokenProjectWebsiteCheck {
+  /** `not_found_on_checked_page` covers one fetched page only, not proof of absence elsewhere. */
+  status: "not_checked" | "found" | "not_found_on_checked_page" | "unreachable";
+  /** Final URL read (after redirects); absent while not_checked. */
+  source?: string;
+  /** The token address searched for. */
+  token?: string;
+  /** When the website was read; absent while not_checked. */
+  observed_at?: string;
 }
 
 export interface TokenSnapshot {
@@ -2697,7 +2724,7 @@ export interface TokenSnapshotResponse {
   token: TokenSnapshot;
   /** v1.24 — response assembly time; NOT the observation time of any field. */
   as_of?: string;
-  /** Server 2026-11-22 (`sol-token.v1`): source_as_of = token.price_observed_at (null + "unknown" when none is recorded); a stale price keeps its real time (evidence.price "inferred"). Absent on older servers. */
+  /** Server 2026-11-22 (`sol-token.v1`): source_as_of = token.price_observed_at (null + "unknown" when none is recorded); a stale price keeps its real time (evidence.price "inferred"). Absent on older servers. Also on the keyless x402 /api/x402/token/{mint} answer since 2026-11-22. */
   data_contract?: DataContract;
   /** Present when include=buyer_quality — the /tokens/{mint}/buyer-quality body. */
   buyer_quality?: Record<string, unknown>;
@@ -3041,7 +3068,8 @@ export interface WalletStats {
  * this one says whether realized PnL / ROI include every sell's proceeds.
  */
 export type RealizedPnlCompleteness = "complete" | "incomplete";
-export type RealizedPnlIncompleteReason = "proceeds_unattributed" | "unknown_consideration" | "missing_cost_basis";
+/** time_budget / scope_recent (server 2026-11-22) are emitted only by /wallet/{address}/pnl (time_budget, and scope_recent under ?scope=recent); the other routes sharing this type never emit them. */
+export type RealizedPnlIncompleteReason = "proceeds_unattributed" | "unknown_consideration" | "missing_cost_basis" | "time_budget" | "scope_recent";
 /** known = no unattributed sell; partial = some; unknown = every sell unattributed (outcome unknown, not a loss). */
 export type RealizedStatus = "known" | "partial" | "unknown";
 
@@ -3262,6 +3290,8 @@ export interface WalletClosedPosition {
 export interface WalletOpenPosition {
   token_mint:          string;
   token_amount:        number;
+  /** Server 2026-11-22, truncated ?scope=recent answers only: units bought before `from` are not seen; their cost basis is unknown, never 0. */
+  pre_scope_cost_basis?: "unknown";
   /** null when cost_basis_status is unknown. */
   cost_basis_sol:      number | null;
   avg_entry_price_sol: number | null;
@@ -3315,13 +3345,25 @@ export interface WalletPnlResponse {
   window_days:      number;
   /** 2026-10 (migration 508) — "incomplete" when at least one disposal's realized PnL is unknown (a sell whose proceeds went to another wallet, price_status proceeds_unattributed; or unknown consideration). Lots are consumed (holdings right), the realization is excluded from realized_sol / win_rate / best-worst, never booked as 0 proceeds. Absent on analyses cached before the field existed. */
   completeness?:    "complete" | "incomplete";
-  incomplete_reasons?: Array<"proceeds_unattributed" | "unknown_consideration" | "missing_cost_basis">;
+  /** time_budget (server 2026-11-22): the 3-second answer budget ended the trade read; see notes.time_budget. scope_recent: ?scope=recent covered only the most recent trades. */
+  incomplete_reasons?: Array<"proceeds_unattributed" | "unknown_consideration" | "missing_cost_basis" | "time_budget" | "scope_recent">;
+  /** Server 2026-11-22, ?scope=recent only: the PnL covers the most recent trades (at most trade_cap). */
+  scope?: "recent_trades";
+  trades_used?: number;
+  trade_cap?: number;
+  /** Oldest / newest trade covered (?scope=recent only). */
+  from?: string | null;
+  to?: string | null;
+  /** false = older trades exist or may exist: completeness incomplete + scope_recent, open positions carry pre_scope_cost_basis "unknown". */
+  covers_full_window?: boolean;
+  truncated_by?: "trade_cap" | "time_budget" | null;
+
   summary:          WalletPnlSummary;
   pnl_curve:        WalletPnlCurvePoint[];
   closed_positions: WalletClosedPosition[];
   open_positions:   WalletOpenPosition[];
   /** partial / analyzed_trades / partial_reason are present only when the wallet exceeded the trade-analysis cap. (Earlier types declared `truncated_trades`, which the route never sent.) */
-  notes:            { cost_basis_observable_from: string; trades_through?: string; trades_through_block_time?: number; trades_through_same_second?: number; partial?: true; analyzed_trades?: number; partial_reason?: string; /** 2026-10 (COV-21) — tokens with sells beyond in-window buys; excluded from realized PnL. */ sells_without_cost_basis?: { tokens: number; cost_basis: "unknown" }; /** 2026-10 (migration 508) — disposals whose realization is unknown; their basis is excluded from every realized figure. */ unknown_realizations?: { proceeds_unattributed_sells: number; tokens: number; unknown_realized_cost_basis_sol: number; realized_pnl: "excluded" }; /** Migration 516 (not yet enabled): SOL tips in no basis and no realized PnL (shared by 2+ trades of one tx, never split; or on a trade with unknown realization). */ unallocated_tx_costs?: { count: number; sol: number } };
+  notes:            { cost_basis_observable_from: string; trades_through?: string; trades_through_block_time?: number; trades_through_same_second?: number; partial?: true; analyzed_trades?: number; partial_reason?: string; /** Server 2026-11-22: present only when the 3-second answer budget ended the read (never cached). */ time_budget?: { budget_ms: number; trades_read: number; complete: false }; /** 2026-10 (COV-21) — tokens with sells beyond in-window buys; excluded from realized PnL. */ sells_without_cost_basis?: { tokens: number; cost_basis: "unknown" }; /** 2026-10 (migration 508) — disposals whose realization is unknown; their basis is excluded from every realized figure. */ unknown_realizations?: { proceeds_unattributed_sells: number; tokens: number; unknown_realized_cost_basis_sol: number; realized_pnl: "excluded" }; /** Migration 516 (not yet enabled): SOL tips in no basis and no realized PnL (shared by 2+ trades of one tx, never split; or on a trade with unknown realization). */ unallocated_tx_costs?: { count: number; sol: number } };
   /** 2026-10 (COV-21) — proven-holding check summary. Absent on older responses. */
   holding_check?:   WalletHoldingCheck;
   cache_hit?:       boolean;
@@ -3734,7 +3776,8 @@ export interface TokenTopTradersResponse {
   snapshot?: {
     as_of: string;
     age_seconds: number;
-    status: "fresh" | "stale";
+    /** expired = older than 2 h: the last measured ranking with its real age (keyed API only; x402 refuses it unpaid). */
+    status: "fresh" | "stale" | "expired";
     window_start: string;
     wallets_ranked: number;
     rule_version: string;
@@ -4342,7 +4385,15 @@ export interface TokenHolderWalletFlags {
 export interface WalletFlagsMeta {
   status:        "available" | "partial" | "unavailable";
   rule_version?: string;
+  /** Per label: which data each label rule reads and how far back that evidence reaches. */
+  evidence_horizon?: { sniper: string; bundler: string; dumper: string; kol: string };
+  /** is_alpha_tracked = candidate membership, not a verified profitable-wallet classification. */
+  alpha_basis?:  string;
+  /** is_bot = high bot_confidence heuristic, tracked candidates only. */
+  bot_basis?:    string;
   note?:         string;
+  /** The bounded read behind the flags (tier-disclosed wallets only, no extra RPC). */
+  query_scope?:  string;
   [key: string]: unknown;
 }
 
@@ -4477,6 +4528,15 @@ export interface TokenHoldersConcentration {
  * continues and is cached, so the retry is instant. **KEYED (v1) only — not on the
  * x402 rail.** PRO+.
  */
+/** Sent (with the X-MadeOnSol-Upgrade-Hint header) only when the caller tier withheld rows the next tier would disclose. */
+export interface UpgradeHint {
+  feature:  string;
+  tier:     "ULTRA" | "BUSINESS";
+  note:     string;
+  /** Relative checkout path, e.g. `/checkout?tier=ULTRA`. */
+  checkout: string;
+}
+
 export interface TokenHoldersResponse {
   mint:      string;
   /** Ledger slot the holder set was read at. */
@@ -4511,6 +4571,8 @@ export interface TokenHoldersResponse {
   wallet_flags_meta?: WalletFlagsMeta;
   /** Only with `source=index` (once the Solana holder index is activated). */
   index?: TokenHoldersIndex;
+  /** Present only when the tier withheld ranked owners the next tier would disclose. */
+  upgrade_hint?: UpgradeHint;
   /** Server 2026-11 (data_contract v1): absent on older servers. */
   data_contract?: DataContract;
 }
@@ -4746,6 +4808,23 @@ export interface TokenIntelligenceModule {
   limitations: string[];
   /** The source endpoint's own body. Absent when unavailable / timed out. */
   data?: Record<string, unknown>;
+  /**
+   * Server 2026-11-22: present only when the fresh read missed its deadline and this is the LAST real
+   * measurement (status unverified, reason stale_measurement, never ready; as_of === measured_at).
+   */
+  stale?: {
+    /** persisted_measurement (server 2026-11-22, holder_count only): a stored measurement read after the timeout when the server process had none. */
+    served_from: "last_measurement" | "persisted_measurement";
+    measured_at: string;
+    measured_at_basis: "source_as_of" | "received_at";
+    age_seconds: number;
+    source: string;
+    refreshing: boolean;
+    refresh_reason: "module_timeout" | "request_deadline";
+    /** null for persisted_measurement. */
+    previous_status: "ready" | "partial_history" | "unverified" | null;
+    previous_reason: string | null;
+  };
 }
 
 export interface TokenIntelligenceBudget {
