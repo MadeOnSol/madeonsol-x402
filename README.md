@@ -8,7 +8,7 @@
 > price catalog, exact Solana-USDC payment terms and same-proof paid-result
 > recovery. For sustained agent activity, use the appropriate API subscription
 > and preserve each underlying source's tier. See
-> [Gateway contract](../../docs/agent-gateway.md) and
+> [Gateway contract](https://madeonsol.com/agent-gateway/docs) and
 > [content/package release checklist](../../docs/runbooks/agent-gateway-content-release.md).
 
 
@@ -112,7 +112,7 @@ TypeScript SDK for the [MadeOnSol](https://madeonsol.com) Solana KOL intelligenc
 
 > **New in 1.10** — **Deshred Sniper.** Deshred deploy feed ~500ms before on-chain confirmation (SDK method `rest.sniperRecent()` shipped in 1.21). PRO: elite/good. ULTRA: all tiers + watchlist. Use `sniper:deploys` WebSocket for push.
 >
-> **New in 1.9** — **Price alerts, scout leaderboard, coordination history.** `rest.priceAlertsCreate()` (PRO=5, ULTRA=25). `scoutLeaderboard()`, `kolConsensus()`, `peakHistory()`, `coordinationHistory()`. `walletStats()` now returns `derived`: win_rate, roi, verdict, biggest_miss.
+> **New in 1.9** — **Price alerts, scout leaderboard, coordination history.** `rest.priceAlertsCreate()` (PRO=5, ULTRA=25 at the time). `scoutLeaderboard()`, `kolConsensus()`, `peakHistory()`, `coordinationHistory()`. `walletStats()` now returns `derived`: win_rate, roi, verdict, biggest_miss.
 >
 > **New in 1.8** — **Universal Wallet API.** `rest.walletStats()`, `rest.walletPnl()`, `rest.walletPositions()`, `rest.walletTrades()` — FIFO cost-basis PnL for any Solana wallet. PRO+. Cache hits free.
 >
@@ -283,6 +283,12 @@ Scored from 1.5M+ early-buyer records (wallets seen in the first 20 buyers of Pu
 | `rest.tokenTrades(mint, params?)` | PRO+ | **New 1.21** · Mint-scoped trade tape — cursor-paginated raw trades (`price_sol`/`price_usd`, `early_buyer_rank`, `slot`), filter by `action`/`wallet`/`since`/`until`. Default window = **full history**; `coverage` block carries `history_start` (2026-04-12) + `scope` (pump.fun pipeline) |
 | `rest.tokenTopTraders(mint, params?)` | PRO+ | **New 1.21** · Wallets ranked by realized PnL (or ROI) on a token — `sort` ("pnl" \| "roi"), `window_days` (1–180), `min_bought_sol`; enriched with KOL identity + alpha reputation (`bot_confidence`, historical win rate/PnL) |
 | `rest.sniperRecent(params?)` | ULTRA/BUSINESS/ENTERPRISE | Early deploy observations with action identity and separate execution status; unknown enrichment stays null. |
+| `rest.sniperWatchlist()` / `rest.sniperWatchlistAdd({ wallet?, wallets?, label? })` / `rest.sniperWatchlistRemove(wallet)` | ULTRA/BUSINESS/ENTERPRISE | Manage your custom sniper deployer watchlist (`sniperRecent({ watchlist: true })` narrows to it) |
+| `rest.tokenBatch(mints)` | All | Bulk token snapshot for up to 50 mints in one request |
+| `rest.tokensBatchBuyerQuality(mints)` | All | Bulk buyer-quality scoring for up to 50 mints |
+| `rest.tokenBundleClusters(mint, params?)` | PRO+ | Every coordinated buy cluster on a token in a window (launch bundle and later clusters). `GET /tokens/{mint}/bundles` |
+| `rest.tokenBundleShare(mint, params?)` | PRO+ | One figure: share of supply held now by all bundle wallets. `GET /tokens/{mint}/bundle-share` |
+| `rest.tokenInsiderFlow(mint)` | PRO+ | Insider sell pressure: net selling by creator, early buyers, bundlers and KOLs over 5 and 15 minutes. `GET /tokens/{mint}/insider-flow` |
 
 **tokenCandles params** — `tf` ("1m" \| "5m" \| "15m" \| "1h" \| "4h" \| "1d", default "1h"), `limit` (1–1000, default 200), `from` (ISO 8601), `to` (ISO 8601)
 
@@ -380,31 +386,30 @@ CRUD for token dip/recovery price alerts. Fires via WebSocket (`price_alert:even
 
 ```ts
 const { alert, webhook_secret } = await rest.priceAlertsCreate({
-  name: "SOL dip buy",
+  name: "20% dip, then 15% recovery",
   token_mint: "So11111111111111111111111111111111111111112",
-  condition: "below",       // "below" | "above"
-  threshold_mc_usd: 5_000_000_000,
-  cooldown_min: 120,
+  drop_pct: 20,             // fire when MC drops 20% from baseline
+  recovery_pct: 15,         // optional: follow-up when MC recovers 15% from the dip low
   delivery_mode: "both",
   webhook_url: "https://you.com/hooks/price",
 });
 // → store webhook_secret — shown ONCE
 ```
 
-`priceAlertsList`, `priceAlertsGet(id)`, `priceAlertsUpdate(id, params)`, `priceAlertsDelete(id)` round out the CRUD.
+`priceAlertsList`, `priceAlertsGet(id)`, `priceAlertsUpdate(id, params)`, `priceAlertsDelete(id)` round out the CRUD; `priceAlertsEvents(params?)` returns fired dip/recovery events.
 
 ### Scout leaderboard & KOL consensus *(new in 1.9)*
 
 | Method | Tier | Description |
 |---|---|---|
 | `rest.scoutLeaderboard(params?)` | PRO+ | Top scout-tier KOLs ranked by first-touch follow-on rate, win rate, and ROI |
-| `rest.kolConsensus(params?)` | PRO+ | Tokens with the strongest KOL agreement signal — weighted by scout score and recent PnL |
-| `rest.peakHistory(mint)` | PRO+ | Historical peak-density windows for a token — every coordination spike with KOL breakdown |
+| `rest.kolConsensus(mint)` | PRO+ | KOL consensus on one token — KOL buyers vs sellers, exit rate, net SOL flow, median entry MC |
+| `rest.peakHistory(mint)` | PRO+ | Peak market-cap history for a token — ATH MC, drawdown from peak, MC at bond and after bond, time-to-bond |
 | `rest.coordinationHistory(params?)` | PRO+ | Global coordination event log with token, KOL count, score, and outcome |
 
 ```ts
-const { leaderboard } = await rest.scoutLeaderboard({ period: "30d", limit: 25 });
-const { tokens } = await rest.kolConsensus({ min_kols: 5, period: "24h" });
+const scouts = await rest.scoutLeaderboard({ limit: 25, sort: "scout_score" });
+const { consensus } = await rest.kolConsensus("TOKEN_MINT");
 ```
 
 ### Wallet derived stats *(new in 1.9)*
@@ -465,6 +470,8 @@ Per-account watchlist with historical swap/transfer history.
 
 | Method | Description |
 |---|---|
+| `rest.kolTrendingTokens(params?)` | Tokens ranked by KOL buy volume (5m–12h windows) |
+| `rest.kolTokenTrades(mint, params?)` | Every stored tracked-KOL trade on one token, newest first, cursor paged |
 | `rest.kolTiming(wallet, params?)` | Entry/exit timing — hold duration, exit speed, hour distribution |
 | `rest.kolPnl(wallet, params?)` | Per-wallet PnL breakdown |
 | `rest.deployerTrajectory(wallet)` | Deployer skill curve — streaks, rolling bond rate, trend |
@@ -769,7 +776,7 @@ const stream = api.earlyStream({
     console.log(frame);
   },
   onStatus(status) {
-    if (['gap', 'fatal', 'reconnect'].includes(status.type)) console.error(status);
+    if (['gap', 'fatal', 'reconnect'].includes(String(status.type))) console.error(status);
   },
 });
 stream.connect();
