@@ -776,7 +776,7 @@ const stream = api.earlyStream({
     console.log(frame);
   },
   onStatus(status) {
-    if (['gap', 'fatal', 'reconnect'].includes(status.type)) console.error(status);
+    if (['gap', 'fatal', 'reconnect'].includes(String(status.type))) console.error(status);
   },
 });
 stream.connect();
