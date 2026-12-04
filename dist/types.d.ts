@@ -1475,6 +1475,26 @@ export interface TokenRiskFactor {
     status: TokenRiskStatus;
     points: number;
     detail: string;
+    /** Present only on the dev-supply factors `dev_launch_supply` and `dev_supply_dispersal`. */
+    evidence?: TokenRiskFactorEvidence;
+}
+/** Figures behind a dev-supply risk factor (absent when the factor cannot be computed). */
+export interface TokenRiskFactorEvidence {
+    /** Percent of total supply (0-100). */
+    supply_pct: number;
+    tokens: number;
+    total_supply: number;
+    supply_basis: "pumpfun_fixed_1b" | "onchain_total_supply";
+    /** Transaction signatures, largest first (at most 5). */
+    signatures: string[];
+    /** dev_launch_supply: SOL spent on the counted launch buys. */
+    sol?: number | null;
+    /** dev_supply_dispersal: lower bound on distinct recipient wallets. */
+    receiving_wallets?: number;
+    transfers?: number;
+    largest_recipient?: string | null;
+    /** false = a read cap was hit: supply_pct is a lower bound (scored as such). */
+    complete?: boolean;
 }
 /** Slot-window snipe rollup (v1.21) — buys landed in slots [-1..+3] around a
  *  token's deploy. `null` on the parent means the rollup hasn't been computed
@@ -1518,6 +1538,10 @@ export interface TokenRiskInputs {
     deployer_history_status?: DeployerHistoryStatus | null;
     deployer_reputation_scored?: boolean;
     supply_inflation_pct?: number | null;
+    /** Percent of supply the deployer acquired at launch; null = not computable. */
+    dev_launch_supply_pct?: number | null;
+    /** Percent of supply the deployer moved to unlinked wallets; null = none recorded. */
+    dev_supply_dispersal_pct?: number | null;
     /** v1.24 — when the liquidity figure was last observed; a not-assessed creator needs it < 6 h for "safe" (a policy threshold, not proof of safety). */
     liquidity_observed_at?: string | null;
     launch_cohort_sol: number | null;
@@ -2305,7 +2329,8 @@ export interface WalletVerdict {
 export interface WalletDerivedStats {
     win_rate: number | null;
     roi_pct: number | null;
-    total_realized_pnl_sol: number;
+    /** null (never 0) when the wallet stats were not computed for this request (server 2026-11-29). */
+    total_realized_pnl_sol: number | null;
     best_trade: WalletStandoutTrade | null;
     worst_trade: WalletStandoutTrade | null;
     biggest_miss: WalletBiggestMiss | null;
@@ -2988,8 +3013,10 @@ export interface AlmostBondedResponse {
     note: string;
 }
 export interface WalletStats {
-    first_seen: string;
-    last_seen: string;
+    /** null when the measured wallet has no trades in the window (server 2026-11-29). */
+    first_seen: string | null;
+    /** null when the measured wallet has no trades in the window (server 2026-11-29). */
+    last_seen: string | null;
     total_trades: number;
     buys: number;
     sells: number;
@@ -3129,6 +3156,7 @@ export interface WalletRecentTrade {
     traded_at: string;
     tx_signature: string;
 }
+export type WalletStatsStatus = "fresh" | "stale" | "unavailable";
 export interface WalletStatsResponse {
     /** Trade-data coverage disclosure (its `completeness` is source coverage, not realized PnL). */
     coverage?: TradeCoverage;
@@ -3147,8 +3175,16 @@ export interface WalletStatsResponse {
     /** Derived analytics: win rate, ROI, best/worst trade, biggest miss, verdict (v1.9+). */
     derived?: WalletDerivedStats;
     /**
-     * v2.10 (server 2026-10-01) — present (`true`) only when the 90-day aggregation
-     * failed: `stats: null` is then UNKNOWN, not an inactive wallet.
+     * Server 2026-11-29 — fresh = computed for this request; stale = the current
+     * computation timed out and `stats` is the last complete result, at most 5
+     * minutes old; unavailable = `stats` is null (unknown, never zero). Absent on older servers.
+     */
+    stats_status?: WalletStatsStatus;
+    /** Server 2026-11-29 — when the served `stats` were computed (original time when stale); null when unavailable. */
+    stats_computed_at?: string | null;
+    /**
+     * @deprecated Read `stats_status`. Present (`true`) exactly when the current
+     * computation did not deliver (`stats_status` stale or unavailable).
      */
     stats_unavailable?: boolean;
     /** v2.10 — present (`true`) only when one or more enrichment queries failed; see `degraded_fields`. */
@@ -3479,6 +3515,20 @@ export interface TokenTradesParams {
     since?: number;
     /** Unix epoch seconds — default now. */
     until?: number;
+    /** Opt-in, live since 2026-12-01. "committed" = rows in storage order, resumable with
+     *  `committed_cursor`, so trades stored late with an old block_time are reached too.
+     *  Cannot be combined with since/until/cursor. Rows are served only up to `committed.horizon_at`:
+     *  an open writer transaction (e.g. a scheduled database job, about five minutes) holds the cursor
+     *  back (`horizon_reason: "open_writer"`, `horizon_lag_ms`). Historical repairs inserted with an old
+     *  `created_at` can fall outside this mode. Horizon not computable or provable: 0 rows, cursor
+     *  unchanged (`status: "stalled" | "horizon_unavailable"`); retry the same cursor. */
+    order?: "block_time" | "committed";
+    /** order=committed: Unix ms start position (within the last 48 h). */
+    committed_since?: number;
+    /** order=committed: `next_committed_cursor` from the previous page, unchanged. */
+    committed_cursor?: string;
+    /** order=committed: 60–172800, default 86400. */
+    lookback_s?: number;
 }
 export interface TokenTrade {
     tx_signature: string;
@@ -3532,6 +3582,12 @@ export interface TokenTrade {
     amounts?: TradeRawAmounts;
     /** Event identity + attribution labels — see {@link TradeEventFacts}. Present once event reads are enabled server-side. */
     event?: TradeEventFacts;
+    /** `order: "committed"` only: when the row was stored (ISO, microseconds). */
+    committed_at?: string;
+    /** `order: "committed"` only: committed_at - block_time in ms. */
+    late_by_ms?: number | null;
+    /** `order: "committed"` only: true when stored more than 60 s after block_time (the live token:trades stream keeps its 60-second rule, so this row was never a live frame). */
+    late?: boolean | null;
 }
 /** Event identity and attribution labels of one Solana trade row (migration 493).
  *  Every field null = a netted legacy row (one row per transaction, wallet and mint),
@@ -3630,6 +3686,29 @@ export interface TokenTradesResponse {
     history?: TradeHistoryMeta;
     /** Server 2026-11 (data_contract v1): absent on older servers. */
     data_contract?: DataContract;
+    /** Present only on `order: "committed"` responses. */
+    order?: "committed";
+    /** order=committed: always present; store it and pass it back as `committed_cursor`. */
+    next_committed_cursor?: string;
+    /** order=committed: the bounds of this page. */
+    committed?: {
+        /** least(now - settle_s, oldest open writer transaction start) - 1 µs; null when stalled. */
+        horizon_at: string | null;
+        /** now - horizon_at in ms; null when stalled. */
+        horizon_lag_ms: number | null;
+        horizon_reason: "settle" | "open_writer" | "coverage_unknown";
+        horizon_detail: string | null;
+        /** "stalled" = writer coverage not proven; "horizon_unavailable" = no horizon could be computed
+         *  (e.g. horizon_function_missing). Both: no rows, cursor unchanged; retry the same cursor. */
+        status: "ok" | "stalled" | "horizon_unavailable";
+        settle_s: number;
+        lookback_s: number;
+        max_catchup_s: number;
+        block_time_from: number;
+        late_threshold_ms: number;
+        dedupe_key: string;
+        note: string;
+    };
 }
 export interface TokenTopTradersParams {
     /** 1–25, default 25 (ULTRA keys may request up to 100 on the keyed route). */
