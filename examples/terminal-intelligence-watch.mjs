@@ -1,6 +1,6 @@
 /**
  * Solana terminal: one intelligent REST first paint, then WS push updates.
- * Staged SDK integration example — requires the next SDK package release.
+ * Terminal integration example — needs madeonsol-x402 4.3.0 or later (watchTokenIntelligence).
  * Node 22+ (or npm install ws for managed streams).
  *
  * To run with your own subscription:
