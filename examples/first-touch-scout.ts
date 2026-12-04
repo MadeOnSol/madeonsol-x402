@@ -29,8 +29,8 @@ console.log(`${events.length} S-tier first-touch events:\n`);
 for (const e of events) {
   const fk = e.first_kol;
   const sym = e.token_symbol ?? e.token_mint.slice(0, 8);
-  const ageMin = e.token_age_seconds != null
-    ? `${Math.round(e.token_age_seconds / 60)}m`
+  const ageMin = e.token_age_minutes != null
+    ? `${Math.round(e.token_age_minutes)}m`
     : "?";
   const score = fk.scout_score != null ? `${fk.scout_score}%` : "?";
   console.log(`  ${fk.name ?? "(unnamed)"}  scouted  ${sym}  (${ageMin} old, scout_score=${score})`);

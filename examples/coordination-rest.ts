@@ -5,7 +5,7 @@
  *   MADEONSOL_API_KEY=msk_... npx tsx examples/coordination-rest.ts
  *
  * For PUSH delivery (sub-second), use coordination alert rules on PRO/ULTRA:
- *   curl -X POST https://madeonsol.com/api/v1/coordination/alerts ...
+ *   curl -X POST https://madeonsol.com/api/v1/kol/coordination/alerts ...
  */
 import { MadeOnSolREST } from "madeonsol-x402";
 
@@ -17,7 +17,7 @@ if (!apiKey) {
 
 const rest = new MadeOnSolREST({ apiKey });
 
-const { tokens } = await rest.kolCoordination({
+const { coordination: tokens } = await rest.kolCoordination({
   period: "1h",
   min_kols: 3,
   min_score: 60,
