@@ -1589,6 +1589,9 @@ export interface TokenRiskDev {
     expected_tokens_from_trades?: number | null;
     /** v1.24 — observation times: holdings (RPC) vs the dev-activity rollup. */
     holdings_observed_at?: string | null;
+    /** 2026-12-05 — which read produced holdings_tokens, and the slot it is stated at. */
+    holdings_source?: "solana_holder_index" | "solana_rpc_getTokenAccountsByOwner" | null;
+    holdings_slot?: number | null;
     activity_rollup_through?: string | null;
     activity_rollup_ran_at?: string | null;
 }
@@ -1918,7 +1921,9 @@ export interface TokenBundleResponse {
     bundle: BundleSummary;
     /** 2026-10, only with include_balances=true (PRO+): balance-based held figures; totals only when complete. */
     held_now?: {
-        source: "solana_rpc_getTokenAccountsByOwner";
+        source: "solana_rpc_getTokenAccountsByOwner" | "solana_holder_index";
+        finalized_slot?: number;
+        index_fallback_reason?: string;
         checked_at: string;
         wallets: number;
         verified_wallets: number;
@@ -1988,6 +1993,12 @@ export interface CopyTradeSubscription {
     /** Present when at least one wallet is untracked (legacy kol_only only), or tracking could not be determined. */
     warnings?: CopyTradeRuleWarning[];
     /**
+     * Server 2026-12-06 — live delivery of this rule's signals over the last 7 days. A signal is created
+     * when the source trades, then pushed (WebSocket only while a matching connection is open, and/or
+     * webhook). null = summary unavailable (unknown, not zero). Absent on older servers.
+     */
+    delivery_7d?: CopyTradeDelivery7d | null;
+    /**
      * Whether the rule can fire right now, separate from `is_active`. Legacy
      * `kol_only`: `eligible` | `no_tracked_sources` | `unknown`. Server
      * 2026-10-04 `any_wallet`: `eligible`, or an infrastructure state —
@@ -2002,9 +2013,23 @@ export interface CopyTradeSubscription {
     /** Server 2026-10-04 — present only with `monitoring_unavailable`: e.g. `trade_stream_stale`, `source_producer_stale`, `map_stale`, `engine_state_stale`. */
     monitoring_reasons?: string[];
 }
+export interface CopyTradeDelivery7d {
+    window_days: number;
+    /** Signals created in the window. */
+    signals: number;
+    /** Written to a live socket or accepted by the webhook. */
+    delivered: number;
+    /** Created while no WebSocket connection was open. */
+    not_delivered_ws_not_connected: number;
+    /** Created while a connection was open but no subscription on it matched the copy-trade channel. */
+    not_delivered_ws_not_subscribed: number;
+    not_delivered_other: number;
+    last_signal_at: string | null;
+    last_delivered_at: string | null;
+}
 /** A non-fatal note on a copy-trade rule. The rule is saved unchanged. */
 export interface CopyTradeRuleWarning {
-    code: "untracked_source_wallets" | "source_wallet_tracking_unavailable" | (string & {});
+    code: "untracked_source_wallets" | "source_wallet_tracking_unavailable" | "signals_not_delivered_ws_not_connected" | "signals_not_delivered_ws_not_subscribed" | (string & {});
     message: string;
 }
 /**
@@ -2571,8 +2596,9 @@ export interface TokenSnapshot {
     /** How many OTHER mints reuse this X handle / exact URL. null = unknown, not zero. */
     twitter_reuse?: {
         handle: string | null;
-        mints_same_handle: number;
+        mints_same_handle: number | null;
         mints_same_url: number;
+        handle_count_status?: "ok" | "timeout" | "unavailable";
     } | null;
     description?: string | null;
     price_usd: number | null;

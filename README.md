@@ -12,6 +12,21 @@
 > [content/package release checklist](../../docs/runbooks/agent-gateway-content-release.md).
 
 
+> **New in 5.0.0: `mints_same_handle` can be unknown (breaking, types only), plus copy-trade delivery (additive).** `token(mint)` → `token.twitter_reuse.mints_same_handle` is typed `number | null` instead of `number`. The API has returned `null` since 2026-12-06 when the handle count could not be read in time (`handle_count_status: "timeout"`) or at all (`"unavailable"`); 4.x typed that as a number, so code could read an unknown count as 0. With `strictNullChecks` the old reads no longer compile: handle `null` separately and keep a real 0.
+>
+> ```ts
+> const reuse = (await client.token(mint)).token?.twitter_reuse;
+> if (reuse) {
+>   if (reuse.mints_same_handle === null) {
+>     showUnknown(`handle count ${reuse.handle_count_status ?? "unknown"}`); // never treat as 0
+>   } else {
+>     showCount(reuse.mints_same_handle); // a real 0 stays 0
+>   }
+> }
+> ```
+>
+> Avoid `reuse.mints_same_handle ?? 0` and `|| 0`: both turn an unknown into a clean zero. Also new: copy-trade rules (`copyTradeList()` / `copyTradeGet()`) carry `delivery_7d` (`CopyTradeDelivery7d`: `signals`, `delivered`, `not_delivered_ws_not_connected`, `not_delivered_ws_not_subscribed`, `not_delivered_other`, `last_signal_at`, `last_delivered_at` over the last 7 days; `null` when the server could not read it, never zeros) and the warning codes `signals_not_delivered_ws_not_connected` / `signals_not_delivered_ws_not_subscribed` (a rule had signals and none reached you live). No runtime change.
+
 > **New in 4.11.0: data contract and project metadata types (additive, types only).** `TokenResponse.token.project.sources` is typed per field as `TokenProjectFieldSource` (`source`, `path`, `observed_at`, which can be `null` for a DexScreener field) and `project.website_check` as `TokenProjectWebsiteCheck` (`not_checked` / `found` / `not_found_on_checked_page` / `unreachable`), plus `metadata`, `onchain_metadata`, `additional_documents` and `metadata_truncated`. The x402 `/token/{mint}` answer and the KOL feed carry `data_contract` (`sol-token.v1`, `sol-kol-feed.v1`); the KOL feed `stream` pointer is typed as `TokenFeedStreamPointer`. Holders: `upgrade_hint` (`UpgradeHint`, only when your tier withheld ranked owners) and `wallet_flags_meta` gains `alpha_basis`, `bot_basis`, `query_scope`, `evidence_horizon` and `rule_version`. Wallet PnL: `incomplete_reasons` can be `time_budget` or `scope_recent`, with the `?scope=recent` range fields (`scope`, `trades_used`, `trade_cap`, `from`, `to`, `covers_full_window`, `truncated_by`) and `pre_scope_cost_basis: "unknown"`. Token intelligence modules can carry `stale` (the last real measurement served after a missed deadline, never `ready`). The top-traders snapshot status can now be `expired` (served with its real age on v1 REST). Payment behaviour is unchanged.
 >
 > **New in 4.10.0: `watchTokenTrades()` never loses a trade your handler refused.** A trade counts as delivered only after `onTrade` returns without throwing or its Promise resolves. A trade whose handler threw or rejected is offered again by a retry backfill, so `onTrade` side effects must be idempotent (upsert on the trade id). New: the `onError(err, { id, source, mint })` option and `stats().handler_errors`. Also new: the first subscription ack backfills too (from `since`, else from the feed's creation, plus a confirming pass 3 s later), the `since` option and `feed.lastSeen()` for restarts: persist `lastSeen()`, pass it back as `since`, and never read REST yourself before subscribing. Async handlers are awaited, one trade at a time in arrival order. See the `watchTokenTrades` section below.
