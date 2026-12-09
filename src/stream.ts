@@ -47,7 +47,9 @@ export type StreamChannel =
   // PRO+, mint-scoped: REQUIRES filters.mints (cap 25 / 100 / 250) — committed trades, each the exact GET /tokens/{mint}/trades row
   | "token:trades"
   // PRO+, mint-scoped: REQUIRES filters.mints (cap 25 / 100 / 250) — Solana holder index top holders (PRO 10 / ULTRA 50 / BUSINESS 100)
-  | "token:holders_top";
+  | "token:holders_top"
+  // PRO+, token-scoped on BOTH chains: REQUIRES filters.mints and/or filters.addresses (one union, cap 25 / 100 / 250) — position watch warnings
+  | "position:warnings";
 
 /** Every Solana channel, in the server's order. */
 export const STREAM_CHANNELS: readonly StreamChannel[] = [
@@ -70,6 +72,7 @@ export const STREAM_CHANNELS: readonly StreamChannel[] = [
   "token:bundles",
   "token:trades",
   "token:holders_top",
+  "position:warnings",
 ];
 
 /** Event names delivered on those channels (subscribe to a channel, receive these). */
@@ -108,7 +111,9 @@ export type StreamEventName =
   | "token:bundle_cluster"    // on token:bundles — one new coordinated buy cluster (TokenBundleClusterEvent)
   | "token:bundle_exit"       // on token:bundles — that cluster's wallets sold 25/50/90/100 % of their cluster buy (TokenBundleExitEvent)
   | "token:trade"             // on token:trades — one committed trade, data = { mint, ...the REST /tokens/{mint}/trades row }
-  | "token:holders_top";      // on token:holders_top — data.type snapshot | update | heartbeat | resync_required
+  | "token:holders_top"       // on token:holders_top — data.type snapshot | update | heartbeat | resync_required
+  | "position:warning"        // on position:warnings (PositionWarningEvent) — bundle_exit | kol_sell | unlock_available on a token you hold (stable id pw1:…); liquidity_removed | dev_sell are typed but NOT YET EMITTED
+  | "position:status";        // on position:warnings (PositionStatusEvent) — per-source delivery status after subscribe
 
 // ── Shared stream core ──────────────────────────────────────────────────────
 // Everything below this line is IDENTICAL in the four TypeScript SDKs

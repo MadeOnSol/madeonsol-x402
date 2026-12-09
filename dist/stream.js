@@ -19,6 +19,7 @@ export const STREAM_CHANNELS = [
     "token:bundles",
     "token:trades",
     "token:holders_top",
+    "position:warnings",
 ];
 async function resolveWebSocket(override) {
     if (override)

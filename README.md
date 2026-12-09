@@ -12,6 +12,17 @@
 > [content/package release checklist](../../docs/runbooks/agent-gateway-content-release.md).
 
 
+> **New in 5.1.0: typed position watch frames (additive, types only).** The `position:warnings` channel (PRO+, live since 2026-12-09, already in the 5.0.0 channel list) now has typed frames: `PositionWarningEvent` for `position:warning` and `PositionStatusEvent` for `position:status` (per-source `delivered`, `last_source_event_at`, `replay`, `durable_history`), with `PositionWarningsFilters`, `PositionWarningType` and one detail type per warning kind. Usage: subscribe with `filters.mints` (Solana) and/or `filters.addresses` (Robinhood Chain); both count toward ONE union per connection, capped PRO 25 / ULTRA 100 / BUSINESS 250 tokens. Each warning has a stable `id` (`pw1:...`, dedupe on it), `type`, `chain`, `token`, `severity` (`high` | `medium` | `low`), `observed_at`, `source` and a per-type `detail`. Warnings emitted today: `bundle_exit` (25 / 50 / 90 / 100 % of the bundle cluster sold), `kol_sell`, `unlock_available`. `liquidity_removed` and `dev_sell` are typed ahead of activation but NOT YET EMITTED (server flags off; ULTRA+ when they ship): handle an unknown `type` without failing. Live only: warnings missed during a disconnect are not replayed (the status frame names each source's durable history). No runtime change.
+>
+> ```ts
+> const stream = rest.stream();
+> stream.on("position:warning", (data) => {
+>   const w = data as PositionWarningEvent;
+>   notify(w.severity, w.type, w.token); // switch on w.type with a default branch
+> });
+> stream.subscribe({ subId: "positions", channels: ["position:warnings"], filters: { mints: [mint] } });
+> ```
+
 > **New in 5.0.0: `mints_same_handle` can be unknown (breaking, types only), plus copy-trade delivery (additive).** `token(mint)` → `token.twitter_reuse.mints_same_handle` is typed `number | null` instead of `number`. The API has returned `null` since 2026-12-06 when the handle count could not be read in time (`handle_count_status: "timeout"`) or at all (`"unavailable"`); 4.x typed that as a number, so code could read an unknown count as 0. With `strictNullChecks` the old reads no longer compile: handle `null` separately and keep a real 0.
 >
 > ```ts
