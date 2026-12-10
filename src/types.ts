@@ -6981,3 +6981,53 @@ export interface DataContract {
   coverage: Record<string, unknown>;
   evidence: Record<string, DataContractEvidence>;
 }
+
+// ── Sell quote (contract sell-quote.v1, live since 2026-12-09) ──
+
+export interface SellQuoteParams {
+  /** Token amount to sell in RAW units (positive integer string, at most u64). */
+  amount: string;
+}
+
+/** One venue's exact answer or closed refusal. Every amount is null when refused (never 0 for unknown). */
+export interface SellQuoteVenue {
+  venue_model: string;
+  pool: string;
+  status: "ok" | "refused";
+  /** Null when ok; one closed reason when refused (OpenAPI enum). */
+  reason: string | null;
+  reason_detail: string | null;
+  retryable: boolean;
+  /** Mint of the token the seller receives. */
+  quote_mint: string | null;
+  quote_decimals: number | null;
+  /** NET amount the seller receives after every venue fee, exact integer string, raw quote units. */
+  amount_out_raw: string | null;
+  gross_out_raw: string | null;
+  fees: Record<string, string> | null;
+  /** ESTIMATE from a price; never feeds amount_out_raw. */
+  amount_out_sol_estimate: number | null;
+  amount_out_usd_estimate: number | null;
+  estimate_status: "ok" | "native_price_unavailable" | "usd_price_unavailable" | "not_applicable" | null;
+  as_of_slot: number | null;
+  head_slot: number | null;
+  slots_behind_head: number | null;
+  age_ms: number | null;
+  price_semantics: "snapshot_not_guaranteed";
+}
+
+export interface SellQuoteResponse {
+  contract: "sell-quote.v1";
+  chain: "solana";
+  mint: string;
+  status: "ok" | "refused";
+  reason: string | null;
+  reason_detail: string | null;
+  retryable: boolean;
+  amount_in_raw: string;
+  token_decimals: number | null;
+  price_semantics: "snapshot_not_guaranteed";
+  /** quote mint → pool with the highest amount_out_raw among ok venues. */
+  best_pool_by_quote: Record<string, string>;
+  quotes: SellQuoteVenue[];
+}

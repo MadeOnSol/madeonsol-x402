@@ -69,6 +69,8 @@ import type {
   TokenLocksFeedResponse,
   TokenIntelligenceParams,
   TokenIntelligenceResponse,
+  SellQuoteParams,
+  SellQuoteResponse,
   TokenUnlocksParams,
   TokenUnlocksResponse,
   TokenFeeSharesResponse,
@@ -351,6 +353,9 @@ export type {
   TokenIntelligenceModule,
   TokenIntelligenceBudget,
   TokenIntelligenceResponse,
+  SellQuoteParams,
+  SellQuoteVenue,
+  SellQuoteResponse,
   TokenFeedPagination,
   TokenLocksFeedPagination,
   TokenFeedStreamPointer,
@@ -1699,6 +1704,18 @@ export class MadeOnSolREST {
   async tokenIntelligence(mint: string, params: TokenIntelligenceParams): Promise<TokenIntelligenceResponse> {
     return this.request("GET", `/tokens/${encodeURIComponent(mint)}/intelligence`, undefined,
       { include: typeof params.include === "string" ? params.include : params.include.join(",") });
+  }
+
+  /**
+   * Live since 2026-12-09.
+   * Exact sell quote per venue, `GET /tokens/{mint}/sell-quote?amount=<raw>`: what a seller of `amount` raw
+   * token units receives on each known venue, NET of fees, in the quote mint's raw units (`quote_mint`,
+   * `quote_decimals`), as a snapshot at `as_of_slot` (`price_semantics: "snapshot_not_guaranteed"`). A venue
+   * that cannot be proven is `status: "refused"` with a closed `reason` and null amounts. SOL/USD values are
+   * estimates. **KEYED (v1) — requires an `msk_` API key; there is no x402 route.** Tier PRO+.
+   */
+  async sellQuote(mint: string, params: SellQuoteParams): Promise<SellQuoteResponse> {
+    return this.request("GET", `/tokens/${encodeURIComponent(mint)}/sell-quote`, undefined, { amount: params.amount });
   }
 
   /**
