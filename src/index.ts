@@ -683,6 +683,40 @@ export function x402UnavailablePath(path: string): string | null {
   return null;
 }
 
+/**
+ * Reads `X-Payment-Charged` (server 2026-12-10): `false` on a free x402 answer
+ * (verified, never settled), `true` when the header says so or a settlement
+ * (PAYMENT-RESPONSE) came back, otherwise null.
+ */
+export function paymentCharged(res: Response): boolean | null {
+  const h = res.headers.get("x-payment-charged")?.trim().toLowerCase();
+  if (h === "false") return false;
+  if (h === "true") return true;
+  return res.headers.get("payment-response") ? true : null;
+}
+
+/** Most mints a keyless batch call accepts (server bound). */
+export const X402_BATCH_MAX = 50;
+const U64_MAX = BigInt("18446744073709551615");
+
+/** Pre-payment check of a raw sell amount: one positive integer, at most u64 (the server refuses anything else). */
+function checkRawAmount(amount: unknown): string {
+  const a = typeof amount === "string" ? amount : "";
+  if (!/^[1-9][0-9]*$/.test(a) || BigInt(a) > U64_MAX) {
+    throw new Error("amount must be a positive integer string in raw token units (no decimals, sign or exponent; at most u64)");
+  }
+  return a;
+}
+
+/** Pre-payment check of a keyless batch list: 1-50 base58 mints. */
+function checkBatchMints(mints: readonly string[]): string[] {
+  const items = (Array.isArray(mints) ? mints : []).map((m) => String(m).trim()).filter(Boolean);
+  if (items.length < 1 || items.length > X402_BATCH_MAX || !items.every((m) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m))) {
+    throw new Error(`mints must be 1-${X402_BATCH_MAX} Solana token mints (base58)`);
+  }
+  return items;
+}
+
 /** @deprecated Use MadeOnSolClient instead */
 export interface MadeOnSolX402Options {
   privateKey: string;
@@ -704,6 +738,14 @@ export class MadeOnSolX402 {
    * `deferred` answer was produced AFTER the payment and is not data from paidAt.
    */
   lastPaidResult: PaidResultProvenance | null = null;
+  /**
+   * x402 mode: whether the last call was charged, from the server's
+   * `X-Payment-Charged` header. `false` = a free answer (e.g. a sell quote no
+   * venue could serve): the payment was verified but never settled. `true` = the
+   * header said so, or the answer carried a settlement (PAYMENT-RESPONSE).
+   * `null` = API-key mode, or no signal in the response.
+   */
+  lastCharged: boolean | null = null;
 
   get authorizedAmountAtomic(): string { return this.paymentBudget?.authorizedAmountAtomic ?? "0"; }
 
@@ -757,8 +799,10 @@ export class MadeOnSolX402 {
       // PAY-05: the paid fetch already recovered with the same proof (bounded).
       // A non-2xx answer is a coded X402PaymentError: `newPaymentAllowed` only
       // for a proven 402 not_paid; `resume()` continues recovery, never repays.
+      this.lastCharged = null;
       const res = await this.paidFetch(url.toString());
       this.lastPaidResult = readPaidResult(res);
+      this.lastCharged = paymentCharged(res);
       if (!res.ok) throw await x402PaymentErrorFrom(res, (body) => `MadeOnSol API error ${res.status}: ${body}`);
       return res.json() as Promise<T>;
     }
@@ -1029,9 +1073,66 @@ export class MadeOnSolX402 {
     return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/buyer-quality`);
   }
 
-  /** Live token snapshot — price, market cap, FDV, liquidity, primary DEX, KOL buyer activity. */
+  /** Live token snapshot — price, market cap, FDV, liquidity, primary DEX, KOL buyer activity. **x402: $0.005** */
   async token(mint: string): Promise<TokenSnapshotResponse> {
     return this.request(`/api/x402/token/${encodeURIComponent(mint)}`);
+  }
+
+  /**
+   * Up to 50 token snapshots in one call, same per-token shape as {@link token}.
+   * Keyless: `GET /api/x402/token/batch?mints=a,b,c`; API key: `POST /api/v1/token/batch`.
+   * The list (1-50 base58 mints) is checked before any payment. **x402: $0.01**
+   */
+  async tokenBatch(mints: string[]): Promise<unknown> {
+    const list = checkBatchMints(mints);
+    if (this.authMode === "x402") return this.request("/api/x402/token/batch", { mints: list.join(",") });
+    const res = await fetch(new URL("/api/v1/token/batch", this.baseUrl).toString(), {
+      method: "POST",
+      headers: { ...this.authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ mints: list }),
+    });
+    if (!res.ok) throw new Error(`MadeOnSol API error ${res.status}: ${await res.text().catch(() => "")}`);
+    return res.json();
+  }
+
+  /**
+   * Per-venue liquidity map: up to 150 pools with DEX, quote mint, liquidity,
+   * last price and activity, plus a fragmentation `summary`. **x402: $0.005**
+   */
+  async tokenPools(mint: string): Promise<TokenPoolsResponse> {
+    return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/pools`);
+  }
+
+  /**
+   * Cursor-paginated trade tape for one token, newest first (`next_cursor`).
+   * Filter by `action`, `wallet` and a `since`/`until` unix-seconds window
+   * (default: the full history, see `coverage.history_start`). **x402: $0.005**
+   */
+  async tokenTrades(mint: string, params?: TokenTradesParams): Promise<TokenTradesResponse> {
+    return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/trades`, params as Record<string, string | number | undefined>);
+  }
+
+  /**
+   * Exact sell quote per venue for `amount` RAW token units: NET of fees, in the
+   * quote mint's raw units, a snapshot at `as_of_slot`
+   * (`price_semantics: "snapshot_not_guaranteed"`). A venue that cannot be proven
+   * is `status: "refused"` with a closed `reason` and null amounts. **x402: $0.01**;
+   * when no venue can quote (`status: "refused"`) the answer is free
+   * (`lastCharged === false`, header `X-Payment-Charged: false`). The amount is
+   * checked before any payment.
+   */
+  async sellQuote(mint: string, params: SellQuoteParams): Promise<SellQuoteResponse> {
+    const amount = checkRawAmount(params?.amount);
+    return this.request(`/api/x402/tokens/${encodeURIComponent(mint)}/sell-quote`, { amount });
+  }
+
+  /**
+   * Verified CURRENT on-chain holdings (SPL, Token-2022 and SOL) read from the
+   * chain, priced from our data, with the trade-derived `transfer_delta`.
+   * `limit` 1-500 (default 200), `min_value_usd`. **x402: $0.01**
+   */
+  async walletHoldings(address: string, params?: WalletHoldingsParams): Promise<WalletHoldingsResponse> {
+    return this.request(`/api/x402/wallet/${encodeURIComponent(address)}/holdings`, params as Record<string, string | number | undefined>);
   }
 
   /** Signal Scorecard — out-of-sample, machine-readable reliability for a named signal. `history` adds the per-day drift series. */
@@ -1712,7 +1813,7 @@ export class MadeOnSolREST {
    * token units receives on each known venue, NET of fees, in the quote mint's raw units (`quote_mint`,
    * `quote_decimals`), as a snapshot at `as_of_slot` (`price_semantics: "snapshot_not_guaranteed"`). A venue
    * that cannot be proven is `status: "refused"` with a closed `reason` and null amounts. SOL/USD values are
-   * estimates. **KEYED (v1) — requires an `msk_` API key; there is no x402 route.** Tier PRO+.
+   * estimates. API key (v1), tier PRO+. Keyless pay-per-call ($0.01): `MadeOnSolX402.sellQuote`.
    */
   async sellQuote(mint: string, params: SellQuoteParams): Promise<SellQuoteResponse> {
     return this.request("GET", `/tokens/${encodeURIComponent(mint)}/sell-quote`, undefined, { amount: params.amount });

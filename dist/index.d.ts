@@ -56,6 +56,14 @@ export declare class KeylessNotAvailableError extends Error {
 }
 /** The unavailable template `path` matches, or null when x402 serves it. */
 export declare function x402UnavailablePath(path: string): string | null;
+/**
+ * Reads `X-Payment-Charged` (server 2026-12-10): `false` on a free x402 answer
+ * (verified, never settled), `true` when the header says so or a settlement
+ * (PAYMENT-RESPONSE) came back, otherwise null.
+ */
+export declare function paymentCharged(res: Response): boolean | null;
+/** Most mints a keyless batch call accepts (server bound). */
+export declare const X402_BATCH_MAX = 50;
 /** @deprecated Use MadeOnSolClient instead */
 export interface MadeOnSolX402Options {
     privateKey: string;
@@ -76,6 +84,14 @@ export declare class MadeOnSolX402 {
      * `deferred` answer was produced AFTER the payment and is not data from paidAt.
      */
     lastPaidResult: PaidResultProvenance | null;
+    /**
+     * x402 mode: whether the last call was charged, from the server's
+     * `X-Payment-Charged` header. `false` = a free answer (e.g. a sell quote no
+     * venue could serve): the payment was verified but never settled. `true` = the
+     * header said so, or the answer carried a settlement (PAYMENT-RESPONSE).
+     * `null` = API-key mode, or no signal in the response.
+     */
+    lastCharged: boolean | null;
     get authorizedAmountAtomic(): string;
     constructor(opts: MadeOnSolX402Options | MadeOnSolClientOptions);
     private initX402;
@@ -229,8 +245,41 @@ export declare class MadeOnSolX402 {
     }): Promise<DeployerTrajectoryResponse>;
     /** Early-buyer quality score (dump-cluster exposure, recycled wallets, smart money) + live Signal Scorecard efficacy. */
     tokenBuyerQuality(mint: string): Promise<TokenBuyerQualityResponse>;
-    /** Live token snapshot — price, market cap, FDV, liquidity, primary DEX, KOL buyer activity. */
+    /** Live token snapshot — price, market cap, FDV, liquidity, primary DEX, KOL buyer activity. **x402: $0.005** */
     token(mint: string): Promise<TokenSnapshotResponse>;
+    /**
+     * Up to 50 token snapshots in one call, same per-token shape as {@link token}.
+     * Keyless: `GET /api/x402/token/batch?mints=a,b,c`; API key: `POST /api/v1/token/batch`.
+     * The list (1-50 base58 mints) is checked before any payment. **x402: $0.01**
+     */
+    tokenBatch(mints: string[]): Promise<unknown>;
+    /**
+     * Per-venue liquidity map: up to 150 pools with DEX, quote mint, liquidity,
+     * last price and activity, plus a fragmentation `summary`. **x402: $0.005**
+     */
+    tokenPools(mint: string): Promise<TokenPoolsResponse>;
+    /**
+     * Cursor-paginated trade tape for one token, newest first (`next_cursor`).
+     * Filter by `action`, `wallet` and a `since`/`until` unix-seconds window
+     * (default: the full history, see `coverage.history_start`). **x402: $0.005**
+     */
+    tokenTrades(mint: string, params?: TokenTradesParams): Promise<TokenTradesResponse>;
+    /**
+     * Exact sell quote per venue for `amount` RAW token units: NET of fees, in the
+     * quote mint's raw units, a snapshot at `as_of_slot`
+     * (`price_semantics: "snapshot_not_guaranteed"`). A venue that cannot be proven
+     * is `status: "refused"` with a closed `reason` and null amounts. **x402: $0.01**;
+     * when no venue can quote (`status: "refused"`) the answer is free
+     * (`lastCharged === false`, header `X-Payment-Charged: false`). The amount is
+     * checked before any payment.
+     */
+    sellQuote(mint: string, params: SellQuoteParams): Promise<SellQuoteResponse>;
+    /**
+     * Verified CURRENT on-chain holdings (SPL, Token-2022 and SOL) read from the
+     * chain, priced from our data, with the trade-derived `transfer_delta`.
+     * `limit` 1-500 (default 200), `min_value_usd`. **x402: $0.01**
+     */
+    walletHoldings(address: string, params?: WalletHoldingsParams): Promise<WalletHoldingsResponse>;
     /** Signal Scorecard — out-of-sample, machine-readable reliability for a named signal. `history` adds the per-day drift series. */
     signalPerformance(name: string, params?: {
         history?: boolean;
@@ -679,7 +728,7 @@ export declare class MadeOnSolREST {
      * token units receives on each known venue, NET of fees, in the quote mint's raw units (`quote_mint`,
      * `quote_decimals`), as a snapshot at `as_of_slot` (`price_semantics: "snapshot_not_guaranteed"`). A venue
      * that cannot be proven is `status: "refused"` with a closed `reason` and null amounts. SOL/USD values are
-     * estimates. **KEYED (v1) — requires an `msk_` API key; there is no x402 route.** Tier PRO+.
+     * estimates. API key (v1), tier PRO+. Keyless pay-per-call ($0.01): `MadeOnSolX402.sellQuote`.
      */
     sellQuote(mint: string, params: SellQuoteParams): Promise<SellQuoteResponse>;
     /**
